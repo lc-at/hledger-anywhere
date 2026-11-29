@@ -650,18 +650,106 @@ export function axisHandles(root, axis, { gutter = 0, width, height }) {
   }
 }
 
-/** How tall a chart wants to be, before it is drawn. The charts may grow their frame. */
+/** A heatmap's grid: rows of `row` under `top`, `foot` for the note under them. */
+export const HEATMAP = { top: 28, row: 20, foot: 30 };
+
+/** A budget's rows of `row`, with `pad` of the frame around them. */
+export const BUDGET = { row: 34, pad: 60 };
+
+/** Sparklines: cells of `cell`, `pad` around the grid of them, two across where there is room. */
+const SPARKS = { pad: 16, cell: 92 };
+const columnsFor = (width) => (width > 720 ? 2 : 1);
+
+/** The calendar's margins: weeks between `top` and `foot`, labels in `left`. */
+const CALENDAR = { top: 22, foot: 34, left: 34 };
+
+/** How wide a calendar's cells are at a width, with the gap between the weeks of them. */
+function calendarGrid(width, weeks) {
+  const cell = Math.max(6, Math.min(26, Math.floor((width - CALENDAR.left - 12) / Math.max(weeks, 1)) - 2));
+  return { cell, gap: Math.max(1, Math.round(cell / 7)) };
+}
+
+/** How many weeks a calendar of days spans, as its grid draws them: weeks start on Sunday. */
+function weeksIn(days) {
+  const dates = days.map((day) => dateOf(day.date)).filter(Boolean);
+  if (!dates.length) return 0;
+  const weekOf = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
+  return Math.round((weekOf(new Date(Math.max(...dates))) - weekOf(new Date(Math.min(...dates)))) / 604800000) + 1;
+}
+
+/**
+ * How tall a chart wants to be, before it is drawn: the page's first guess at the frame, and
+ * the answer for a chart with no rule of its own. The charts may grow their frame.
+ */
 export function heightFor(kind, data) {
-  if (kind === 'bar') return Math.min(900, Math.max(180, data.rows.length * 30 + 50));
+  // A race draws its places, not every account it ranked.
+  if (kind === 'bar') return Math.min(900, Math.max(180, (data.race ? data.race.slots : data.rows.length) * 30 + 50));
   if (kind === 'doughnut') return 380;
+  // An animated Sankey is sized for the widest frame it will play, so the frame does not
+  // breathe with the clock.
   if (kind === 'sankey') {
-    const column = Math.max(data.sources.length, data.sinks.length, 1);
+    const column = data.fixed ? data.fixed.count : Math.max(data.sources.length, data.sinks.length, 1);
     return Math.min(900, Math.max(300, column * 46 + 40));
   }
   if (kind === 'calendar') return 220;
   if (kind === 'sunburst' || kind === 'pack') return 540;
   if (kind === 'treemap') return 640;
+  // The page's guess at a budget stops at 1,100 pixels; what it draws at is `WANTS.budget`,
+  // which does not — forty accounts are forty accounts tall.
+  if (kind === 'budget') return Math.min(1100, BUDGET.pad + data.rows.length * BUDGET.row);
+  if (kind === 'cashflow') return 440;
+  if (kind === 'swarm') return 420;
+  if (kind === 'histogram') return 380;
   return 420;
+}
+
+/**
+ * The heights the five charts that size themselves ask for once the window is measured: the
+ * `want` each renderer used to hand `frame`, beside the rule the page's guess comes from.
+ */
+const WANTS = {
+  heatmap: (data) => HEATMAP.top + data.series.length * HEATMAP.row + HEATMAP.foot,
+  budget: (data) => BUDGET.pad + data.rows.length * BUDGET.row,
+  multiples: (data, width) => SPARKS.pad + Math.ceil(Math.max(data.rows.length, 1) / columnsFor(width)) * SPARKS.cell,
+  treemap: (data, width) => Math.max(460, Math.min(1100, width * 0.78)),
+  calendar: (data, width) => {
+    const { cell, gap } = calendarGrid(width, weeksIn(data.days));
+    return CALENDAR.top + 7 * (cell + gap) + CALENDAR.foot;
+  },
+};
+
+/**
+ * A chart's own height: the rule that knows the window's width where the kind has one, the
+ * kind's rule otherwise — which is also what the page writes as its first guess, before
+ * anything can be measured. An animation has no rule of its own: it keeps the guess the view
+ * made for the kind it plays, with that played renderer's rule over it.
+ */
+function naturalFor(kind, data, width) {
+  if (kind === 'animate') {
+    const played = data.play.frame(0);
+    const want = width == null ? null : WANTS[played.draw];
+    return want ? want(played.data, width) : data.height;
+  }
+  const want = width == null ? null : WANTS[kind];
+  return want ? want(data, width) : heightFor(kind, data);
+}
+
+/**
+ * How tall the frame is: the one answer every path asks.
+ *
+ * The chart's own guess at its height, grown to whatever the picture painted past it; a
+ * height the edge was dragged to is the person's, and neither the guess nor the picture
+ * takes it back — dragged is the floor and the ceiling alike, until a double-click gives it
+ * up.
+ */
+export function frameHeight(kind, data, width = null, dragged = null, grown = null) {
+  if (dragged != null) return dragged;
+  return Math.max(Math.round(naturalFor(kind, data, width)), grown || 0);
+}
+
+/** How wide the frame is, the same number for the window that sizes it and the chart in it. */
+export function frameWidth(holder, svg) {
+  return Math.max(320, Math.round(holder?.clientWidth || svg?.clientWidth || 900));
 }
 
 // --------------------------------------------------------------------------- drawing
@@ -669,17 +757,14 @@ export function heightFor(kind, data) {
 /**
  * Set up the svg and hand back d3, its size, and a selection to draw into.
  *
- * The svg fills its frame, and the frame's height is the chart's to choose: `want` is the
- * height this chart needs for its width, when that is not what the page guessed.
+ * The svg fills its frame; how tall the frame is belongs to `frameHeight`, which the window
+ * asks before anything is drawn.
  */
-export function frame(svg, want) {
+export function frame(svg) {
   const d3 = window.d3;
   if (!d3) throw new Error('the chart library did not load');
   const holder = svg.parentElement;
-  const width = Math.max(320, Math.round(holder?.clientWidth || svg.clientWidth || 900));
-  // `want` is the height this chart needs for its width — unless the frame's edge was
-  // dragged, which is a height the person chose and the chart's guess must not undo.
-  if (want && holder && !holder.dataset.held) holder.style.height = `${Math.round(want(width))}px`;
+  const width = frameWidth(holder, svg);
   const height = Math.max(160, Math.round(holder?.clientHeight || svg.clientHeight || 420));
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.setAttribute('width', String(width));
@@ -1290,7 +1375,7 @@ export function cascade(root, offset) {
  * at that share of the area.
  */
 function drawTreemap(svg, data, colors, hooks) {
-  const { d3, width, height, root } = frame(svg, (width) => Math.max(460, Math.min(1100, width * 0.78)));
+  const { d3, width, height, root } = frame(svg);
   const fill = data.fill === undefined ? 1 : Math.max(0.02, Math.min(1, data.fill));
   const side = Math.sqrt(fill);
   const size = [Math.max(40, width * side), Math.max(40, (height - 4) * side)];
@@ -1377,22 +1462,16 @@ function drawCalendar(svg, data, colors, hooks) {
   const firstDay = dates.length ? d3.min(dates) : null;
   const lastDay = dates.length ? d3.max(dates) : null;
   const weeks = firstDay ? d3.timeWeek.range(d3.timeWeek.floor(firstDay), d3.timeDay.offset(lastDay, 1)) : [];
-  const left = 34;
-  const top = 22;
-  const cellFor = (width) => Math.max(6, Math.min(26, Math.floor((width - left - 12) / Math.max(weeks.length, 1)) - 2));
-  const { width, height, root } = frame(svg, (width) => {
-    const cell = cellFor(width);
-    return top + 7 * (cell + Math.max(1, Math.round(cell / 7))) + 34;
-  });
+  const { left, top, foot } = CALENDAR;
+  const { width, height, root } = frame(svg);
   if (data.days.length === 0) { nothing(root, colors); return {}; }
 
   const values = new Map(data.days.map((day) => [day.date, day.value]));
-  const natural = cellFor(width);
-  const gap = Math.max(1, Math.round(natural / 7));
+  const { cell: natural, gap } = calendarGrid(width, weeks.length);
   // Squares keep their size while the frame has room for the seven rows of the week and the
   // names under them, and shrink into it when it does not, so a dragged edge shortens the
   // calendar instead of the grid painting past the box over what is under it.
-  const cell = Math.min(natural, (height - top - 34) / 7 - gap);
+  const cell = Math.min(natural, (height - top - foot) / 7 - gap);
   const step = cell + gap;
   const max = d3.max(data.days, (day) => day.value) || 1;
   const empty = mix(colors.background, colors.dim, 16);
@@ -1560,16 +1639,15 @@ function drawWaterfall(svg, data, colors, hooks, state) {
 /** One sparkline per account, largest first; hover a cell for its months. */
 function drawMultiples(svg, data, colors, hooks) {
   const rows = data.rows;
-  const columnsFor = (width) => (width > 720 ? 2 : 1);
-  const { d3, width, height, root } = frame(svg, (width) => 16 + Math.ceil(Math.max(rows.length, 1) / columnsFor(width)) * 92);
+  const { d3, width, height, root } = frame(svg);
   if (rows.length === 0) { nothing(root, colors); return {}; }
   const columns = columnsFor(width);
-  const cellWidth = (width - 16) / columns;
+  const cellWidth = (width - SPARKS.pad) / columns;
   const bands = Math.max(1, Math.ceil(rows.length / columns));
   // A cell keeps its natural height while the frame has room for every band of sparklines
   // and compresses into it when it does not, so a dragged edge shortens the cells instead of
   // the chart painting past the box over the sections under it.
-  const cellHeight = Math.min(92, (height - 16) / bands);
+  const cellHeight = Math.min(SPARKS.cell, (height - SPARKS.pad) / bands);
   const colours = palette(colors, rows.length);
 
   const cells = rows.map((row, index) => ({ row, index, colour: colours[index % colours.length], x0: 8 + (index % columns) * cellWidth, y0: 8 + Math.floor(index / columns) * cellHeight }));

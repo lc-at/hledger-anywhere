@@ -11,7 +11,7 @@
  * Tab to a mark for its numbers, click or Enter to chart that account over time.
  */
 
-import { amountOf, axisHandles, fit, frame, groupsOf, interactive, nestTree, nothing, retarget, tick, valueScale, withDomain } from './chart-d3.js';
+import { amountOf, axisHandles, BUDGET, fit, frame, groupsOf, HEATMAP, interactive, nestTree, nothing, retarget, tick, valueScale, withDomain } from './chart-d3.js';
 import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, split } from './chart-data.js';
 import { escape, mix } from './window-kit.js';
 
@@ -229,8 +229,8 @@ export function edge(value, unit) {
 // ---------------------------------------------------------------- the words for each
 
 /**
- * What the window shows for a kind this module shapes: the data to draw, the subtitle, the
- * table, and how tall it wants to be. Called by the window and, for the subtitle, the plugin.
+ * What the window shows for a kind this module shapes: the data to draw, the subtitle, and
+ * the table. Called by the window and, for the subtitle, the plugin.
  */
 export function viewMore(kind, report, options = {}) {
   if (kind === 'budget') {
@@ -240,7 +240,6 @@ export function viewMore(kind, report, options = {}) {
       data,
       sub: `${data.period}: spent ${amountOf(data.actual, data.unit)} of ${amountOf(data.budget, data.unit)} budgeted (${Math.round(100 * used)}%); ${data.over} of ${counted(data.rows.length, 'account')} over`,
       table: table(['Account', 'Spent', 'Budget', 'Used'], data.rows.map((row) => [row.label, amountOf(row.actual, data.unit), amountOf(row.budget, data.unit), `${Math.round(100 * row.used)}%`])),
-      height: Math.min(1100, 60 + data.rows.length * 34),
     };
   }
   if (kind === 'cashflow') {
@@ -254,7 +253,6 @@ export function viewMore(kind, report, options = {}) {
       sub: `${counted(data.periods.length, 'period')}: in ${amountOf(totalIn, data.unit)}, out ${amountOf(totalOut, data.unit)}, net ${amountOf(net, data.unit)}${rate}`,
       others: data.others,
       table: table(['Period', 'In', 'Out', 'Net'], data.periods.map((period, at) => [period, amountOf(data.in[at], data.unit), amountOf(data.out[at], data.unit), amountOf(data.net[at], data.unit)])),
-      height: 440,
     };
   }
   if (kind === 'swarm') {
@@ -266,7 +264,6 @@ export function viewMore(kind, report, options = {}) {
       others: data.others,
       sub: `${counted(data.count, 'transaction')}, ${amountOf(data.total, data.unit)}${dropped}`,
       table: table(['Date', 'Description', 'Account', 'Amount'], largest.map((point) => [point.date, point.description, point.account, amountOf(point.value, data.unit)]), [3]),
-      height: 420,
     };
   }
   const shaped = transactionsOf(report);
@@ -278,7 +275,6 @@ export function viewMore(kind, report, options = {}) {
       ? `${counted(data.count, 'transaction')}; half under ${amountOf(data.median, data.unit)}; the largest ${percent(data.topCount, data.count)} are ${percent(data.topShare, 1)} of the spending`
       : 'no transactions',
     table: table(['From', 'To', 'Transactions', 'Total'], data.bins.filter((bin) => bin.count).map((bin) => [edge(bin.lo, data.unit), edge(bin.hi, data.unit), group(bin.count, 0), amountOf(bin.total, data.unit)])),
-    height: 380,
   };
 }
 
@@ -327,14 +323,13 @@ export function ranks(series, periods) {
 function drawHeatmap(svg, model, colors, hooks) {
   const rows = model.series;
   const left = Math.min(260, 16 + Math.max(...rows.map((row) => row.label.length), 4) * 6.4);
-  const natural = 20;
-  const top = 28;
-  const { d3, width, height, root } = frame(svg, () => top + rows.length * natural + 30);
+  const { top, row: natural, foot } = HEATMAP;
+  const { d3, width, height, root } = frame(svg);
   if (rows.length === 0 || !model.periods.length) { nothing(root, colors); return {}; }
   // The frame's height is the grid's to fill: rows keep their natural pitch while the frame
   // is tall enough for them and compress into it when it is not — a dragged edge — rather
   // than paint past the box over the sections under the chart.
-  const cellHeight = Math.min(natural, (height - top - 30) / rows.length);
+  const cellHeight = Math.min(natural, (height - top - foot) / rows.length);
   const count = model.periods.length;
   const cellWidth = Math.max(4, (width - left - 12) / count);
   const unit = model.unit;
@@ -610,13 +605,13 @@ function drawCashflow(svg, data, colors, hooks, state) {
  * tick. Bars over budget are drawn in the foreground colour, the others in the accent.
  */
 function drawBudget(svg, data, colors, hooks, state) {
-  const natural = 34;
-  const { d3, width, height, root } = frame(svg, () => 30 + data.rows.length * natural + 30);
+  const { row: natural, pad } = BUDGET;
+  const { d3, width, height, root } = frame(svg);
   if (!data.rows.length) { nothing(root, colors, 'No budgeted accounts in this report.'); return {}; }
   // Rows keep their natural height while the frame has room for them and compress into it
   // when it does not, so a dragged edge shortens the rows instead of the chart outgrowing
   // the box and standing on what is under it.
-  const rowHeight = Math.min(natural, (height - 60) / data.rows.length);
+  const rowHeight = Math.min(natural, (height - pad) / data.rows.length);
   const unit = data.unit;
   const left = Math.min(width * 0.35, 16 + Math.max(...data.rows.map((row) => row.label.length)) * 6.4);
   const right = 70;

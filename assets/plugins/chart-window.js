@@ -30,7 +30,7 @@
 
 import { chosen, chosenSeries, counted, format, leftOut, palette, percent, periodTotal, seriesTotal, shape, trimmed } from './chart-data.js';
 import { escape, isLight } from './window-kit.js';
-import { axesFor, foldFlows, headlineFor, heightFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
+import { axesFor, foldFlows, frameHeight, frameWidth, headlineFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
 import { MORE, SHAPED, renderMore, viewMore } from './chart-more.js';
 import { player, timeline } from './chart-play.js';
 import { ANIMATED, drill, parse } from './chart-args.js';
@@ -139,6 +139,9 @@ export function modelFor({ report, colors, title, kind, options = {} }) {
  * Everything the window shows for a state, decided in one place: which renderer, with what
  * data, which legend, and the words and table around it. Both the first page and every redraw
  * after a drill-down come from here.
+ *
+ * `height` is the frame's first guess, from the same authority that sizes it afterwards:
+ * asked with no width, since the page is written before anything can be measured.
  */
 export function viewOf(original) {
   // Balance reports are drawn without empty periods at either end; the table under the chart
@@ -157,7 +160,7 @@ export function viewOf(original) {
       mixed: play.others ? leftOut(play.others, state.report.unit, state.command || '') : mixed,
       sub: `${counted(play.periods.length, 'period')}, ${play.periods[0]} to ${play.periods[play.periods.length - 1]}; ${first.sub}`,
       table: first.table,
-      height: play.height || heightFor(state.kind === 'pie' ? 'doughnut' : state.kind === 'sunburst' ? 'sunburst' : 'treemap', {}),
+      height: play.height || frameHeight(state.kind === 'pie' ? 'doughnut' : state.kind === 'sunburst' ? 'sunburst' : 'treemap', {}),
     };
   }
   if (state.kind === 'multiples') {
@@ -167,14 +170,14 @@ export function viewOf(original) {
     data.log = Boolean(options.log);
     return {
       draw: 'multiples', data, items: null,
-      sub: headlineFor('multiples', data), table: tableFor('multiples', data), height: heightFor('multiples', data), mixed,
+      sub: headlineFor('multiples', data), table: tableFor('multiples', data), height: frameHeight('multiples', data), mixed,
     };
   }
   if (SHAPED.includes(state.kind)) {
     const shown = viewMore(state.kind, state.report, options);
     // Only what the chart draws counts as left out: a cash flow is not short of the stocks.
     const named = shown.others ? leftOut(shown.others, state.report.unit, state.command || '') : mixed;
-    return { draw: state.kind, items: null, ...shown, mixed: named };
+    return { draw: state.kind, items: null, ...shown, height: frameHeight(state.kind, shown.data), mixed: named };
   }
   if (isCustom(state.kind)) {
     // A Sankey of every category is a fringe of hairlines: twelve is as many as stay readable,
@@ -187,7 +190,7 @@ export function viewOf(original) {
       // Said of everything the report held, not of what fit: a folded "other (9)" is nine.
       sub: headlineFor(state.kind, state.report),
       table: tableFor(state.kind, data),
-      height: heightFor(state.kind, data),
+      height: frameHeight(state.kind, data),
       mixed,
     };
   }
@@ -204,7 +207,7 @@ export function viewOf(original) {
     items,
     sub: headline(state.report, model.type),
     table: tableView(state.report),
-    height: heightFor(model.type, model),
+    height: frameHeight(model.type, model),
     mixed,
   };
 }
@@ -418,6 +421,9 @@ export function mount(root = document) {
   });
   const tip = tooltip(holder, data.colors);
   let view = { hidden: new Set() };
+  // What `contain` grew the frame to for the picture it measured: none until one has been,
+  // and none again for a new picture, which has not been measured yet.
+  let grown = null;
   let controls = {};
   let busy = false;
 
@@ -465,7 +471,26 @@ export function mount(root = document) {
     return (MORE.includes(kind) ? renderMore : render)(kind, svg, data, state.colors, hooks, view) || {};
   }
 
+  /**
+   * The frame's height, from the one authority: the only write of it once the page runs —
+   * before that, the page's CSS writes the first guess.
+   *
+   * `held` follows the answer — set while the height in force is not the chart's own guess,
+   * whether the person dragged it there or the picture grew the frame to it — which is the
+   * flag the window check reads back after a drag.
+   */
+  function sizeFrame(shown) {
+    // An animation is sized from the view: the guess it made of the kind it plays, and the
+    // timeline's own height; every other chart from the data it is drawn from.
+    const subject = shown.draw === 'animate' ? shown : shown.data;
+    const height = frameHeight(shown.draw, subject, frameWidth(holder, svg), view.dragged ?? null, grown);
+    holder.style.height = `${height}px`;
+    if (view.dragged != null || grown != null) holder.dataset.held = 'yes';
+    else delete holder.dataset.held;
+  }
+
   function paint(shown = viewOf(state)) {
+    sizeFrame(shown);
     try {
       if (shown.draw === 'animate') {
         if (playing) playing.redraw();
@@ -485,15 +510,13 @@ export function mount(root = document) {
    *
    * The svg paints outside its box rather than clipping, so a picture taller than the frame
    * would stand on the sections under it — `#also`, the table, the keys. A picture taller
-   * than the frame therefore grows the frame, and grows it as the chart's own height: marked
-   * held, so the chart's guess at its height (`frame`'s `want`) does not take it back on the
-   * next draw, and released again when another chart is drawn. A height the edge was dragged
-   * to is never grown — that height is the person's own, and the chart fits itself into it,
-   * which is what the window check measures for every kind, dragged and not.
+   * than the frame therefore grows the frame to the picture, and the next draw sizes it from
+   * that grown height. A height the edge was dragged to is never grown — that height is the
+   * person's own, and the chart fits itself into it, which is what the window check measures
+   * for every kind, dragged and not.
    */
-  let fitting = false;
   function contain() {
-    if (fitting || holder.dataset.held) return;
+    if (view.dragged != null) return;
     const box = holder.getBoundingClientRect();
     let bottom = box.top;
     for (const node of svg.querySelectorAll('*')) {
@@ -502,11 +525,10 @@ export function mount(root = document) {
     }
     const height = Math.ceil(bottom - box.top);
     if (height <= box.height) return;
-    holder.style.height = `${height}px`;
-    holder.dataset.held = 'yes';
-    fitting = true;
+    grown = height;
+    // Drawn at the grown height every chart fits the frame it is given — each lays its
+    // picture out inside the box it has — so this measure cannot ask for more a second time.
     paint();
-    fitting = false;
   }
 
   // An animation: the player owns the clock, and each frame is drawn by the still renderer.
@@ -563,19 +585,17 @@ export function mount(root = document) {
     show(mixed, shown.mixed);
     also.innerHTML = alsoLine(state.related || []);
     also.hidden = !(state.related || []).length;
-    // A height the frame's edge was dragged to is the window's own; anything else is the
-    // chart's, and the chart's own guess at it (`frame`'s `want`) is free to apply again.
-    if (view.height) {
-      holder.dataset.held = 'yes';
-      holder.style.height = `${view.height}px`;
-    } else {
-      delete holder.dataset.held;
-      holder.style.height = `${shown.height}px`;
-    }
+    // A new picture has not been measured yet, so the grown height was the last one's.
+    grown = null;
     svg.setAttribute('aria-label', state.title);
     drawLegend(shown.items);
-    if (shown.draw === 'animate') animate(shown);
-    else paint(shown);
+    // An animation draws through the player rather than through `paint`, so it is sized here.
+    if (shown.draw === 'animate') {
+      sizeFrame(shown);
+      animate(shown);
+    } else {
+      paint(shown);
+    }
   }
 
   window.addEventListener('keydown', (event) => {
@@ -642,9 +662,9 @@ export function mount(root = document) {
     });
   };
   const resizeTo = (height) => {
-    view.height = height;
-    holder.dataset.held = 'yes';
-    holder.style.height = `${height}px`;
+    // Recorded rather than applied: the redraw it rides on asks the authority, as every
+    // other sizing does.
+    view.dragged = height;
     redrawSoon();
   };
   /**
@@ -692,7 +712,7 @@ export function mount(root = document) {
   holder.addEventListener('pointermove', (event) => {
     if (held) {
       const height = Math.min(3000, Math.max(140, held.height + event.clientY - held.at));
-      if (height !== view.height) resizeTo(height);
+      if (height !== view.dragged) resizeTo(height);
       return;
     }
     if (scaled) {
@@ -729,9 +749,7 @@ export function mount(root = document) {
   // override and the zoom stay as they are.
   holder.addEventListener('dblclick', (event) => {
     if (onEdge(event, holder)) {
-      view.height = null;
-      delete holder.dataset.held;
-      holder.style.height = `${viewOf(state).height}px`;
+      view.dragged = null;
       paint();
       return;
     }

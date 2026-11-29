@@ -18,7 +18,7 @@
  */
 
 import { counted, format, palette, percent, seriesTotal, shape, trimmed } from './chart-data.js';
-import { flows, foldFlows, headlineFor, leafTotal, tableFor, treeAt } from './chart-d3.js';
+import { flows, foldFlows, frameHeight, headlineFor, leafTotal, tableFor, treeAt } from './chart-d3.js';
 
 /** How long a step from one period to the next takes, and how long each period is held. */
 export const MOVE = 900;
@@ -146,7 +146,7 @@ export function timeline(kind, given, options = {}, colors) {
         const data = frames[index];
         return { sub: headlineFor('sankey', data), table: tableFor('sankey', data) };
       },
-      height: Math.min(900, Math.max(300, fixed.count * 46 + 40)),
+      height: frameHeight('sankey', { fixed }),
     };
   }
 
@@ -215,7 +215,7 @@ export function timeline(kind, given, options = {}, colors) {
         table: rowTable(data.rows.slice(0, slots), unit),
       };
     },
-    height: Math.min(900, Math.max(180, slots * 30 + 50)),
+    height: frameHeight('bar', { race: { slots } }),
     corner: 'bottom',
   };
 }
