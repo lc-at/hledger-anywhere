@@ -111,6 +111,27 @@ export const BUDGET_CSV = [
   '"Total:","$1286.40","$1300.00","$47.49","$1300.00"',
 ].join('\n');
 
+/**
+ * A balance per payee, the shape a `--pivot payee` report gives a heatmap: more rows than the
+ * heatmap keeps at once, so its grid is as tall as its rows are — the chart whose height is
+ * its own, and the one a user's screenshot showed standing on top of what is under it.
+ */
+const PAYEES = [
+  'Brians Straus', 'Scones Alley South', 'Corner Books', 'Green Grocer', 'City Power',
+  'Northside Dental', 'Petty Cash', 'Mira the Tailor', 'Hollow Tree Cafe', 'Blue Line Transit',
+  'Dr. Alvarez', 'Iron Gate Hardware', 'Sunrise Bakery', 'Kestrel Insurance', 'The Paper Mill',
+  'Orchard Supply', 'Lakeside Plumbing', 'Velvet Records', 'Third Street Deli', 'Ferro Coffee Roasters',
+  'Juniper Studio', 'Halcyon Fitness', 'Maple & Sons', 'Copper Kettle', 'Riverside Vet',
+  'Nomad Print Shop', 'Bright Path Tutoring', 'Oakfield Rentals', 'Salt & Stone', 'Wandering Bear Books',
+];
+
+export const PAYEES_CSV = [
+  '"account","2024-01","2024-02","2024-03"',
+  ...PAYEES.map((name, at) => `"liabilities:payee:${name}","$${(120 + at * 37) % 900 + 10}.00","$${(40 + at * 53) % 700 + 5}.00","$${(90 + at * 29) % 800 + 7}.00"`),
+  '"Total:","$1,286.40","$1,250.00","$1,286.40"',
+  '',
+].join('\n');
+
 /** The dark theme the app starts in, for the browser check's second pass. */
 export const DARK = {
   background: '#000000',

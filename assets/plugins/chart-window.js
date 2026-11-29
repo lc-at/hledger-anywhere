@@ -477,6 +477,36 @@ export function mount(root = document) {
       controls = {};
       show(warn, error && error.message ? error.message : String(error));
     }
+    contain();
+  }
+
+  /**
+   * The frame contains what the chart painted.
+   *
+   * The svg paints outside its box rather than clipping, so a picture taller than the frame
+   * would stand on the sections under it — `#also`, the table, the keys. A picture taller
+   * than the frame therefore grows the frame, and grows it as the chart's own height: marked
+   * held, so the chart's guess at its height (`frame`'s `want`) does not take it back on the
+   * next draw, and released again when another chart is drawn. A height the edge was dragged
+   * to is never grown — that height is the person's own, and the chart fits itself into it,
+   * which is what the window check measures for every kind, dragged and not.
+   */
+  let fitting = false;
+  function contain() {
+    if (fitting || holder.dataset.held) return;
+    const box = holder.getBoundingClientRect();
+    let bottom = box.top;
+    for (const node of svg.querySelectorAll('*')) {
+      const painted = node.getBoundingClientRect();
+      if ((painted.width || painted.height) && painted.bottom > bottom) bottom = painted.bottom;
+    }
+    const height = Math.ceil(bottom - box.top);
+    if (height <= box.height) return;
+    holder.style.height = `${height}px`;
+    holder.dataset.held = 'yes';
+    fitting = true;
+    paint();
+    fitting = false;
   }
 
   // An animation: the player owns the clock, and each frame is drawn by the still renderer.

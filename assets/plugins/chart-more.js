@@ -327,10 +327,14 @@ export function ranks(series, periods) {
 function drawHeatmap(svg, model, colors, hooks) {
   const rows = model.series;
   const left = Math.min(260, 16 + Math.max(...rows.map((row) => row.label.length), 4) * 6.4);
-  const cellHeight = 20;
+  const natural = 20;
   const top = 28;
-  const { d3, width, root } = frame(svg, () => top + rows.length * cellHeight + 30);
+  const { d3, width, height, root } = frame(svg, () => top + rows.length * natural + 30);
   if (rows.length === 0 || !model.periods.length) { nothing(root, colors); return {}; }
+  // The frame's height is the grid's to fill: rows keep their natural pitch while the frame
+  // is tall enough for them and compress into it when it is not — a dragged edge — rather
+  // than paint past the box over the sections under the chart.
+  const cellHeight = Math.min(natural, (height - top - 30) / rows.length);
   const count = model.periods.length;
   const cellWidth = Math.max(4, (width - left - 12) / count);
   const unit = model.unit;
@@ -606,9 +610,13 @@ function drawCashflow(svg, data, colors, hooks, state) {
  * tick. Bars over budget are drawn in the foreground colour, the others in the accent.
  */
 function drawBudget(svg, data, colors, hooks, state) {
-  const rowHeight = 34;
-  const { d3, width, height, root } = frame(svg, () => 30 + data.rows.length * rowHeight + 30);
+  const natural = 34;
+  const { d3, width, height, root } = frame(svg, () => 30 + data.rows.length * natural + 30);
   if (!data.rows.length) { nothing(root, colors, 'No budgeted accounts in this report.'); return {}; }
+  // Rows keep their natural height while the frame has room for them and compress into it
+  // when it does not, so a dragged edge shortens the rows instead of the chart outgrowing
+  // the box and standing on what is under it.
+  const rowHeight = Math.min(natural, (height - 60) / data.rows.length);
   const unit = data.unit;
   const left = Math.min(width * 0.35, 16 + Math.max(...data.rows.map((row) => row.label.length)) * 6.4);
   const right = 70;

@@ -1380,15 +1380,19 @@ function drawCalendar(svg, data, colors, hooks) {
   const left = 34;
   const top = 22;
   const cellFor = (width) => Math.max(6, Math.min(26, Math.floor((width - left - 12) / Math.max(weeks.length, 1)) - 2));
-  const { width, root } = frame(svg, (width) => {
+  const { width, height, root } = frame(svg, (width) => {
     const cell = cellFor(width);
     return top + 7 * (cell + Math.max(1, Math.round(cell / 7))) + 34;
   });
   if (data.days.length === 0) { nothing(root, colors); return {}; }
 
   const values = new Map(data.days.map((day) => [day.date, day.value]));
-  const cell = cellFor(width);
-  const gap = Math.max(1, Math.round(cell / 7));
+  const natural = cellFor(width);
+  const gap = Math.max(1, Math.round(natural / 7));
+  // Squares keep their size while the frame has room for the seven rows of the week and the
+  // names under them, and shrink into it when it does not, so a dragged edge shortens the
+  // calendar instead of the grid painting past the box over what is under it.
+  const cell = Math.min(natural, (height - top - 34) / 7 - gap);
   const step = cell + gap;
   const max = d3.max(data.days, (day) => day.value) || 1;
   const empty = mix(colors.background, colors.dim, 16);
@@ -1557,11 +1561,15 @@ function drawWaterfall(svg, data, colors, hooks, state) {
 function drawMultiples(svg, data, colors, hooks) {
   const rows = data.rows;
   const columnsFor = (width) => (width > 720 ? 2 : 1);
-  const { d3, width, root } = frame(svg, (width) => 16 + Math.ceil(Math.max(rows.length, 1) / columnsFor(width)) * 92);
+  const { d3, width, height, root } = frame(svg, (width) => 16 + Math.ceil(Math.max(rows.length, 1) / columnsFor(width)) * 92);
   if (rows.length === 0) { nothing(root, colors); return {}; }
   const columns = columnsFor(width);
   const cellWidth = (width - 16) / columns;
-  const cellHeight = 92;
+  const bands = Math.max(1, Math.ceil(rows.length / columns));
+  // A cell keeps its natural height while the frame has room for every band of sparklines
+  // and compresses into it when it does not, so a dragged edge shortens the cells instead of
+  // the chart painting past the box over the sections under it.
+  const cellHeight = Math.min(92, (height - 16) / bands);
   const colours = palette(colors, rows.length);
 
   const cells = rows.map((row, index) => ({ row, index, colour: colours[index % colours.length], x0: 8 + (index % columns) * cellWidth, y0: 8 + Math.floor(index / columns) * cellHeight }));

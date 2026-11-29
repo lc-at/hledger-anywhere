@@ -34,7 +34,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { findChrome, launch, Tab as BaseTab, until } from './browser.mjs';
-import { BUDGET_CSV, COLORS, DARK, FLOWS_CSV, FLOWS_MONTHS_CSV, MONTHLY_CSV, RANKING_CSV, REGISTER_CSV, TREE_CSV, TREE_MONTHS_CSV, dailyCsv } from './chart-fixtures.mjs';
+import { BUDGET_CSV, COLORS, DARK, FLOWS_CSV, FLOWS_MONTHS_CSV, MONTHLY_CSV, PAYEES_CSV, RANKING_CSV, REGISTER_CSV, TREE_CSV, TREE_MONTHS_CSV, dailyCsv } from './chart-fixtures.mjs';
 
 // This process writes every page, so its own coverage counts: it is measured from before the
 // plugin's modules are loaded, which is why they are imported here and not above.
@@ -116,6 +116,7 @@ const CASES = {
   multiples: { line: '--log --sort name multiples', csv: MONTHLY_CSV },
   sankey: { line: '--top 1 sankey', csv: FLOWS_CSV },
   heatmap: { line: '--log heatmap expenses', csv: MONTHLY_CSV },
+  payees: { line: 'heatmap liabilities', csv: PAYEES_CSV },
   bump: { line: 'bump expenses', csv: MONTHLY_CSV },
   stream: { line: 'stream expenses', csv: MONTHLY_CSV },
   sunburst: { line: 'sunburst expenses', csv: TREE_CSV },
@@ -715,7 +716,7 @@ async function everyChartDraws(tab) {
     line: 'path.line', daily: 'path.line', single: 'path.line', loglines: 'path.line', stacked: 'path', bar: 'rect[role=button]',
     columns: 'rect[role=button]', doughnut: 'path[role=button]', treemap: 'rect[role=button]', calendar: 'rect',
     waterfall: 'rect[role=button]', multiples: 'path', sankey: 'rect[role=button]',
-    heatmap: 'rect[role=button]', bump: 'circle[role=button]', stream: 'path', sunburst: 'path[role=button]',
+    heatmap: 'rect[role=button]', payees: 'rect[role=button]', bump: 'circle[role=button]', stream: 'path', sunburst: 'path[role=button]',
     race: 'rect[role=button]', playtree: 'rect[role=button]', playburst: 'path[role=button]', playflows: 'rect[role=button]',
     playpie: 'path[role=button]', cashflow: 'rect[role=button]', budget: 'rect[role=button]', swarm: 'circle[role=button]',
     histogram: 'rect[role=img]', pack: 'circle[role=button]', playpack: 'circle[role=button]',
@@ -771,6 +772,61 @@ async function everyChartDraws(tab) {
   check('the calendar names both months it spans',
     await tab.eval("(() => { const t = [...document.querySelectorAll('#chart text')].map(n => n.textContent); return t.some(x => /^Jan/.test(x)) && t.includes('Feb'); })()"),
     await tab.eval("[...document.querySelectorAll('#chart text')].map(n => n.textContent).join(',')"));
+}
+
+/**
+ * Every chart stays inside its frame, and what is under the frame starts after the picture.
+ *
+ * The painted extent of `#chart` — every element's box, labels and handles included — is
+ * measured against the frame's box and against each section that follows it, twice per kind:
+ * as the chart draws itself, and with the frame's edge dragged to the shortest height it
+ * goes. A chart whose rows do not answer the frame's height paints past its box there, over
+ * `#also` and the table, which is how a heatmap came to stand on top of them.
+ */
+async function geometryFits(tab) {
+  const measured = () => tab.eval(`(() => {
+    const frame = document.querySelector('.frame').getBoundingClientRect();
+    let content = frame.top;
+    for (const node of document.querySelectorAll('#chart, #chart *')) {
+      const box = node.getBoundingClientRect();
+      if ((box.width || box.height) && box.bottom > content) content = box.bottom;
+    }
+    const sections = [];
+    for (const id of ['timeline', 'also', 'table', 'command', 'keys']) {
+      const box = document.getElementById(id).getBoundingClientRect();
+      if (box.width || box.height) sections.push([id, box.top]);
+    }
+    return { content: Math.round(content * 10) / 10, bottom: Math.round(frame.bottom * 10) / 10, sections };
+  })()`);
+  /** Both invariants, and every pixel by which either is broken, named under the chart. */
+  const fits = (name, when, state, dragged) => {
+    const past = Math.round((state.content - state.bottom) * 10) / 10;
+    const problems = [];
+    if (past > 1) problems.push(`the chart reaches ${past}px past the frame`);
+    for (const [id, top] of state.sections) {
+      if (top < state.content - 1) problems.push(`${id} starts ${Math.round((state.content - top) * 10) / 10}px under the chart`);
+    }
+    if (dragged === false) problems.push('the edge drag did not take');
+    check(`${name} keeps its picture inside the frame ${when}`, problems.length === 0, problems.join('; '));
+  };
+  for (const name of Object.keys(CASES)) {
+    await tab.show(name);
+    fits(name, 'as it draws itself', await measured(), true);
+    // Press the bottom edge and drag it to the shortest height the frame will go (140px), the
+    // most a chart can be compressed into its box without the window taking the height back.
+    const [left, top, width, height] = await tab.eval("(() => { const b = document.querySelector('.frame').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()");
+    const x = left + width / 2;
+    const y = top + height - 6;
+    const to = top + 134;
+    await tab.mouse('mouseMoved', x, y);
+    await tab.mouse('mousePressed', x, y, { button: 'left', clickCount: 1 });
+    await tab.mouse('mouseMoved', x, (y + to) / 2, { button: 'left' });
+    await tab.mouse('mouseMoved', x, to, { button: 'left' });
+    await tab.mouse('mouseReleased', x, to, { button: 'left', clickCount: 1 });
+    await sleep(250);
+    const held = await tab.eval("document.querySelector('.frame').dataset.held === 'yes'");
+    fits(name, 'with its edge dragged to the shortest height', await measured(), held);
+  }
 }
 
 async function theLineChart(tab) {
@@ -2792,6 +2848,7 @@ try {
   // then not checked, since most of the measured files were never loaded.
   if (!ONLY) {
     await everyChartDraws(tab);
+    await geometryFits(tab);
     await theLineChart(tab);
     await zooming(tab);
     await edgesAndAxes(tab);
