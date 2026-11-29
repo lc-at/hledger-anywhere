@@ -30,7 +30,7 @@
 
 import { chosen, chosenSeries, counted, format, leftOut, palette, percent, periodTotal, seriesTotal, shape, trimmed } from './chart-data.js';
 import { escape, isLight } from './window-kit.js';
-import { axesFor, foldFlows, frameHeight, frameWidth, headlineFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
+import { axesFor, axisOf, foldFlows, frameHeight, frameWidth, headlineFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
 import { MORE, SHAPED, renderMore, viewMore } from './chart-more.js';
 import { player, timeline } from './chart-play.js';
 import { ANIMATED, drill, parse } from './chart-args.js';
@@ -645,9 +645,7 @@ export function mount(root = document) {
   });
 
   // The bottom edge of the frame resizes it, and an axis strip scales its axis: pressed in
-  // one of them, held, dragged. Each strip is the drag's and never a mark's click, and the
-  // chart's own zoom starts no pan there either — chart-d3's filter asks `onEdge` and
-  // `onAxis` the same questions this does.
+  // one of them, held, dragged. Each strip is the drag's and never a mark's click.
   let held = null;
   let scaled = null;
   let staleClick = false;
@@ -666,19 +664,6 @@ export function mount(root = document) {
     // other sizing does.
     view.dragged = height;
     redrawSoon();
-  };
-  /**
-   * Which axis handle the event landed on.
-   *
-   * A press captures the pointer, and a click or double-click that follows a captured press
-   * reports the capturing element rather than the strip it began on — so when the target has
-   * no handle on it, the point itself is asked what is under it.
-   */
-  const axisOf = (event) => {
-    const found = event.target instanceof Element ? event.target.closest('[data-axis]') : null;
-    if (found) return found;
-    const at = holder.ownerDocument.elementFromPoint(event.clientX, event.clientY);
-    return at instanceof Element ? at.closest('[data-axis]') : null;
   };
   holder.addEventListener('pointerdown', (event) => {
     staleClick = false;

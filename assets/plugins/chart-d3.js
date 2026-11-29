@@ -585,6 +585,9 @@ export function retarget(domain, factor) {
 /**
  * Which axes a chart can be scaled on with the axis keys, as the keys line says of it: only a
  * numerical one, so a band or a ring is named nowhere rather than promised and refused.
+ *
+ * The one statement of it: the keys line, the strips drawn over the labels and the span
+ * controls behind them all read this table, so those three cannot disagree about a chart.
  */
 const AXES = {
   line: { y: true, x: true },
@@ -618,24 +621,42 @@ export function onEdge(event, element) {
 /** How wide an axis handle is at least, so a thumb finds it however narrow the margin is. */
 const FINGER = 20;
 
-/** A press that landed on an axis handle: there the pointer scales the axis, not the plot. */
-function onAxis(event) {
-  const node = event.target;
-  return Boolean(node && node.closest && node.closest('[data-axis]'));
+/**
+ * Which axis strip this press is over, or null — one answer for the window's drag and
+ * double-click and for the chart's own zoom filter, so a pan begins neither where the resize
+ * begins nor where a scale does.
+ *
+ * A press captures the pointer, and a click or double-click that follows a captured press
+ * reports the capturing element rather than the strip it began on — so when the target has no
+ * handle on it, the point itself is asked what is under it. An ordinary hit answers from the
+ * target's own ancestors. A touch event carries no coordinates of its own; there the target's
+ * answer is the answer.
+ */
+export function axisOf(event) {
+  const found = event.target instanceof Element ? event.target.closest('[data-axis]') : null;
+  if (found) return found;
+  if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
+  const at = (event.target.ownerDocument || document).elementFromPoint(event.clientX, event.clientY);
+  return at instanceof Element ? at.closest('[data-axis]') : null;
 }
 
 /**
- * The invisible handles along an axis, over the labels they sit on.
+ * The strips along an axis, over the labels they sit on, and the span controls behind them:
+ * a chart's one statement of what it can scale is `AXES`, and both halves read it, so a strip
+ * and the control a press calls on it cannot disagree.
  *
- * A chart draws one per axis it can rescale, and none where the axis is bands of periods or a
- * ring: the strip is what the window's drag and double-click ask for `data-axis`, so a chart
- * with no handle answers nothing. Each strip is a finger wide at least and stops short of the
- * frame's resize edge, so the three presses never claim the same pixels. Transparent, and out
- * of a saved picture with the other interaction layers (`data-transient`).
+ * A chart draws one handle per axis it can rescale, and none where the axis is bands of periods
+ * or a ring: the strip is what the window's drag and double-click ask for `data-axis`, so a
+ * chart with no handle answers nothing. Each strip is a finger wide at least and stops short of
+ * the frame's resize edge, so the three presses never claim the same pixels. Transparent, and
+ * out of a saved picture with the other interaction layers (`data-transient`).
  *
  * `gutter` is the left margin the value axis' labels live in; `width`/`height` are the svg's.
+ * Each span is `retarget(scale.domain(), factor)` written into `state.<axis>Domain`, which is
+ * the control every renderer wrote out by hand.
  */
-export function axisHandles(root, axis, { gutter = 0, width, height }) {
+export function axisControls(root, kind, { gutter = 0, width, height, scales = {}, state = {} }) {
+  const axis = AXES[kind] || { y: false, x: false };
   const strips = [];
   // The time axis goes down first and the value axis over it, so a press in the corner is the
   // one a vertical drag scales.
@@ -648,6 +669,11 @@ export function axisHandles(root, axis, { gutter = 0, width, height }) {
       .attr('x', box.x).attr('y', box.y)
       .attr('width', box.width).attr('height', box.height);
   }
+  const controls = {};
+  for (const name of ['x', 'y']) {
+    if (axis[name]) controls[`${name}Span`] = (factor) => { state[`${name}Domain`] = retarget(scales[name].domain(), factor); };
+  }
+  return controls;
 }
 
 /** A heatmap's grid: rows of `row` under `top`, `foot` for the note under them. */
@@ -1102,7 +1128,7 @@ function drawSeries(svg, model, colors, hooks, state) {
     .extent([[margin.left, 0], [width - margin.right, height]])
     .translateExtent([[margin.left, -Infinity], [width - margin.right, Infinity]])
     .clickDistance(4)
-    .filter((event) => most > 1 && event.type !== 'dblclick' && !event.button && !onEdge(event, svg) && !onAxis(event))
+    .filter((event) => most > 1 && event.type !== 'dblclick' && !event.button && !onEdge(event, svg) && !axisOf(event))
     .on('zoom', (event) => {
       state.transform = event.transform;
       place(event.transform.rescaleX(x0));
@@ -1114,9 +1140,9 @@ function drawSeries(svg, model, colors, hooks, state) {
   });
   place(x0);
   if (state.transform && most > 1) root.call(zoom.transform, state.transform);
-  axisHandles(root, { y: true, x: true }, { gutter: margin.left, width, height });
 
   return {
+    ...axisControls(root, model.type, { gutter: margin.left, width, height, scales: { x: x0, y }, state }),
     step(direction) {
       const current = state.at ?? (direction > 0 ? -1 : count);
       state.at = Math.max(0, Math.min(count - 1, current + direction));
@@ -1126,12 +1152,6 @@ function drawSeries(svg, model, colors, hooks, state) {
         root.call(zoom.translateTo, x0(state.at), height / 2);
       }
       mark(state.at);
-    },
-    ySpan(factor) {
-      state.yDomain = retarget(y.domain(), factor);
-    },
-    xSpan(factor) {
-      state.xDomain = retarget(x0.domain(), factor);
     },
     reset() {
       root.transition().duration(220).call(zoom.transform, d3.zoomIdentity);
@@ -1211,12 +1231,7 @@ function drawBar(svg, model, colors, hooks, state) {
     .attr('fill', colors.dim).attr('font-size', 11)
     .style('pointer-events', 'none')
     .text((row) => amountOf(row.value, unit));
-  axisHandles(root, { x: true }, { width, height });
-  return {
-    xSpan(factor) {
-      state.xDomain = retarget(x.domain(), factor);
-    },
-  };
+  return axisControls(root, 'bar', { width, height, scales: { x }, state });
 }
 
 // ---------------------------------------------------------------- columns
@@ -1279,12 +1294,7 @@ function drawColumns(svg, model, colors, hooks, state) {
     root.append('text').attr('x', x(at) + x.bandwidth() / 2).attr('y', height - margin.bottom + 18)
       .attr('text-anchor', 'middle').attr('fill', colors.dim).attr('font-size', 11).text(period);
   });
-  axisHandles(root, { y: true }, { gutter: margin.left, width, height });
-  return {
-    ySpan(factor) {
-      state.yDomain = retarget(y.domain(), factor);
-    },
-  };
+  return axisControls(root, 'columns', { gutter: margin.left, width, height, scales: { y }, state });
 }
 
 // ---------------------------------------------------------------- shares
@@ -1626,12 +1636,7 @@ function drawWaterfall(svg, data, colors, hooks, state) {
         .attr('stroke', colors.dim).attr('stroke-dasharray', '2 3');
     }
   });
-  axisHandles(root, { y: true }, { gutter: margin.left, width, height });
-  return {
-    ySpan(factor) {
-      state.yDomain = retarget(y.domain(), factor);
-    },
-  };
+  return axisControls(root, 'waterfall', { gutter: margin.left, width, height, scales: { y }, state });
 }
 
 // ---------------------------------------------------------------- sparklines

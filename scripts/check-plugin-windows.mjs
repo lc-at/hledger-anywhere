@@ -1130,19 +1130,23 @@ async function edgesAndAxes(tab) {
   await sleep(200);
   check('and a double-click fits it to its own rule again', (await frameBox())[3] === mapTall, String((await frameBox())[3]));
 
-  // Every chart whose axis is a numerical one draws a strip on it, read back from its ticks.
+  // Every chart whose axis is a numerical one draws a strip on it: every kind the keys line
+  // names, dragged, and read back from what the chart shows — its labels, and its paths for a
+  // streamgraph, whose value axis is drawn with no labels to read a scale from. `loglines` is
+  // the line chart with a log axis, which scales by the same strip as any other.
+  const drawing = async () => `${await all()}|${await tab.eval("[...document.querySelectorAll('#chart path')].map((node) => node.getAttribute('d')).join('|')")}`;
   const yMissed = [];
-  for (const name of ['waterfall', 'cashflow', 'loglines']) {
+  for (const name of ['line', 'loglines', 'stacked', 'stream', 'columns', 'waterfall', 'cashflow']) {
     await tab.show(name);
-    const before = await money();
-    if (!(await axisDrag('y', 0, 100)) || (await money()) === before) yMissed.push(name);
+    const before = await drawing();
+    if (!(await axisDrag('y', 0, 100)) || (await drawing()) === before) yMissed.push(name);
   }
   check('dragging the y strip rescales the value axis of every chart that draws one', yMissed.length === 0, yMissed.join());
   const xMissed = [];
-  for (const name of ['bar', 'budget', 'swarm']) {
+  for (const name of ['line', 'stacked', 'stream', 'bar', 'budget', 'swarm']) {
     await tab.show(name);
-    const before = await all();
-    if (!(await axisDrag('x', 100, 0)) || (await all()) === before) xMissed.push(name);
+    const before = await drawing();
+    if (!(await axisDrag('x', 100, 0)) || (await drawing()) === before) xMissed.push(name);
   }
   check('dragging the x strip rescales the x axis of every chart with a continuous one', xMissed.length === 0, xMissed.join());
   check('and none of it leaves an error behind', tab.errors.length === 0, tab.errors.join(' | '));

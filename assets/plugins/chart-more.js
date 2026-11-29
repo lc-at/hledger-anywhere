@@ -11,7 +11,7 @@
  * Tab to a mark for its numbers, click or Enter to chart that account over time.
  */
 
-import { amountOf, axisHandles, BUDGET, fit, frame, groupsOf, HEATMAP, interactive, nestTree, nothing, retarget, tick, valueScale, withDomain } from './chart-d3.js';
+import { amountOf, axisControls, BUDGET, fit, frame, groupsOf, HEATMAP, interactive, nestTree, nothing, tick, valueScale, withDomain } from './chart-d3.js';
 import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, split } from './chart-data.js';
 import { escape, mix } from './window-kit.js';
 
@@ -589,12 +589,7 @@ function drawCashflow(svg, data, colors, hooks, state) {
   periodAxis(root, x, data.periods, height - margin.bottom + 18, colors);
   root.append('text').attr('x', margin.left + 4).attr('y', margin.top + 10).attr('fill', colors.dim).attr('font-size', 11).text('in ↑');
   root.append('text').attr('x', margin.left + 4).attr('y', height - margin.bottom - 6).attr('fill', colors.dim).attr('font-size', 11).text('out ↓ · line: net');
-  axisHandles(root, { y: true }, { gutter: margin.left, width, height });
-  return {
-    ySpan(factor) {
-      state.yDomain = retarget(y.domain(), factor);
-    },
-  };
+  return axisControls(root, 'cashflow', { gutter: margin.left, width, height, scales: { y }, state });
 }
 
 // ---------------------------------------------------------------- budget
@@ -653,12 +648,7 @@ function drawBudget(svg, data, colors, hooks, state) {
     account: (row) => row.label,
     label: (row) => `${row.label}, spent ${amountOf(row.actual, unit)} of ${amountOf(row.budget, unit)}, ${Math.round(100 * row.used)}%`,
   });
-  axisHandles(root, { x: true }, { width, height });
-  return {
-    xSpan(factor) {
-      state.xDomain = retarget(x.domain(), factor);
-    },
-  };
+  return axisControls(root, 'budget', { width, height, scales: { x }, state });
 }
 
 // ---------------------------------------------------------------- swarm
@@ -711,12 +701,7 @@ function drawSwarm(svg, data, colors, hooks, state) {
     account: (point) => point.account,
     label: (point) => `${point.date}, ${point.description}, ${point.account}, ${amountOf(point.value, unit)}`,
   });
-  axisHandles(root, { x: true }, { width, height });
-  return {
-    xSpan(factor) {
-      state.xDomain = retarget(x.domain(), factor);
-    },
-  };
+  return axisControls(root, 'swarm', { width, height, scales: { x }, state });
 }
 
 // ---------------------------------------------------------------- histogram
