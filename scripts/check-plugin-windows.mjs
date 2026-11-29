@@ -710,6 +710,15 @@ function codeMask(source) {
 const checks = [];
 const check = (what, ok, detail = '') => checks.push([what, Boolean(ok), detail]);
 
+/**
+ * Every fixture case draws in both themes, and a few of the labels it draws are read back.
+ *
+ * Needs: the tab as `Tab.open` left it — coverage started, nothing shown yet. First scenario
+ * of a full run; the chart scenarios are all skipped under ONLY.
+ * Leaves: the calendar window on screen. No later scenario reads a chart page: each opens its
+ * own, and every `tab.show` collects coverage of the page it is leaving, so the floors are
+ * settled by one more collect after the last scenario.
+ */
 async function everyChartDraws(tab) {
   // How many marks each chart should have, at least, from its fixture.
   const marks = {
@@ -742,9 +751,10 @@ async function everyChartDraws(tab) {
   await tab.show('stacked');
   check('--percent labels the axis in percent', (await texts()).includes('100%') && !(await texts()).some((text) => text.startsWith('$')), (await texts()).join(','));
   await tab.show('columns');
+  const shown = await texts();
   check('a bar chart of several periods is columns, one per account per period',
     (await tab.eval("document.querySelectorAll('#chart rect[role=button]').length")) === 9
-    && ['2024-01', '2024-02', '2024-03'].every(async () => true) && (await texts()).includes('2024-02'), String(await tab.eval("document.querySelectorAll('#chart rect[role=button]').length")));
+    && ['2024-01', '2024-02', '2024-03'].every((text) => shown.includes(text)), String(await tab.eval("document.querySelectorAll('#chart rect[role=button]').length")));
   check('on a logarithmic axis', (await texts()).includes('$1,000') && (await texts()).includes('$10'), (await texts()).join(','));
   await tab.eval("document.querySelector('.legend li').click()");
   check('and a legend entry takes an account\'s columns out', (await tab.eval("document.querySelectorAll('#chart rect[role=button]').length")) === 6, '');
@@ -829,6 +839,13 @@ async function geometryFits(tab) {
   }
 }
 
+/**
+ * The line chart answers a hover, the legend, the arrow keys and a click on a point.
+ *
+ * Needs: a tab — it shows `line` itself, so nothing before it is read.
+ * Leaves: its own window back on the chart after the drill and two Escapes; the page's
+ * `window.__asked` goes with it, OPENER being injected afresh per document.
+ */
 async function theLineChart(tab) {
   await tab.show('line');
   const [left, top, width, height] = await tab.eval("(() => { const b = document.getElementById('chart').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()");
@@ -883,6 +900,12 @@ async function theLineChart(tab) {
   check('a resize redraws the chart', (await tab.eval("document.querySelectorAll('#chart path.line').length")) === before);
 }
 
+/**
+ * The wheel and a drag move through time on the daily chart; 0 and a double-click undo it.
+ *
+ * Needs: a tab — it shows `daily` itself.
+ * Leaves: the daily chart back at its full range, zoom and pan reset; nothing later reads it.
+ */
 async function zooming(tab) {
   await tab.show('daily');
   const labels = () => tab.eval("[...document.querySelectorAll('#chart text')].map(t => t.textContent).filter(t => /^2024-/.test(t)).join()");
@@ -1152,6 +1175,12 @@ async function edgesAndAxes(tab) {
   check('and none of it leaves an error behind', tab.errors.length === 0, tab.errors.join(' | '));
 }
 
+/**
+ * Tab reaches a mark and Enter charts it, in seven charts and on a calendar day.
+ *
+ * Needs: a tab — it shows each window itself.
+ * Leaves: the Sankey window with the pointer off its links; nothing later reads it.
+ */
 async function byKeyboard(tab) {
   // What Enter on the first mark asks for: that account over time, in the same period, with the
   // options that still mean something for one account (--log does; --top and --sort do not).
@@ -1196,6 +1225,14 @@ async function byKeyboard(tab) {
   await sleep(40);
 }
 
+/**
+ * s saves an SVG of the chart, p a PNG of it at twice the size, and a chord is left to the browser.
+ *
+ * Needs: `downloads`, the empty directory the run made for bytes to land in, and a tab — it
+ * shows `line` itself and clicks a legend entry off first, so what lands is one series fewer.
+ * Leaves: `hledger-line-expenses.svg` and `.png` in `downloads`; no later scenario reads the
+ * directory, and the run removes it in its finally.
+ */
 async function saving(tab, downloads) {
   await tab.show('line');
   await tab.eval("document.querySelector('.legend li').click()");
@@ -1221,6 +1258,12 @@ async function saving(tab, downloads) {
   })());
 }
 
+/**
+ * The heatmap, bump, stream and sunburst draw their marks, and a mark asks for its account.
+ *
+ * Needs: a tab — it shows each window itself.
+ * Leaves: the sunburst window after a drill; nothing later reads it.
+ */
 async function moreCharts(tab) {
   const texts = () => tab.eval("[...document.querySelectorAll('#chart text')].map((node) => node.textContent)");
   await tab.show('heatmap');
@@ -1229,8 +1272,9 @@ async function moreCharts(tab) {
     && (await tab.eval("document.getElementById('legend').hidden || !document.querySelector('.legend li')")), String(await tab.eval("document.querySelectorAll('#chart rect').length")));
   check('and says how dark is how much, on a log scale', (await texts()).some((text) => /darkest is \$1,286\.40, on a log scale/.test(text)), (await texts()).slice(-1)[0]);
   await tab.show('bump');
-  check('a bump chart ranks each account in each period', ['#1', '#2', '#3'].every(async () => true) && (await texts()).includes('#3')
-    && (await tab.eval("document.querySelectorAll('#chart circle').length")) === 9, (await texts()).join(','));
+  const ranked = await texts();
+  check('a bump chart ranks each account in each period', ['#1', '#2', '#3'].every((rank) => ranked.includes(rank))
+    && (await tab.eval("document.querySelectorAll('#chart circle').length")) === 9, ranked.join(','));
   const dot = await tab.centre('#chart circle');
   await tab.mouse('mouseMoved', dot[0], dot[1]);
   check('and its tooltip says the rank and the amount', /#\d expenses/.test(await tab.tip()), await tab.tip());
@@ -1249,6 +1293,12 @@ async function moreCharts(tab) {
     await tab.eval('window.__asked[window.__asked.length - 1]'));
 }
 
+/**
+ * The cash flow, budget, swarm, histogram and pack charts draw their figures and answer clicks.
+ *
+ * Needs: a tab — it shows each window itself.
+ * Leaves: the playing pack at its last period; nothing later reads it.
+ */
 async function moneyCharts(tab) {
   const texts = () => tab.eval("[...document.querySelectorAll('#chart text')].map((node) => node.textContent)");
   const sub = () => tab.eval("document.getElementById('sub').textContent");
@@ -1283,6 +1333,13 @@ async function moneyCharts(tab) {
   check('and a circle pack plays through its periods', (await tab.eval("document.querySelector('.period').textContent")) === '2024-03', '');
 }
 
+/**
+ * An animation plays by itself, is stepped and scrubbed, and stops when a mark is clicked.
+ *
+ * Needs: a tab — it shows each animated case itself.
+ * Leaves: reduced-motion emulation switched back off, so the rest of the run happens at the
+ * machine's own preference; the playpie window paused on its last period.
+ */
 async function playing(tab) {
   const badge = () => tab.eval("document.querySelector('.period') && document.querySelector('.period').textContent");
   const label = () => tab.eval("document.getElementById('timeline').getAttribute('aria-valuetext')");
@@ -1334,6 +1391,12 @@ async function playing(tab) {
   await tab.send('Emulation.setEmulatedMedia', { features: [] });
 }
 
+/**
+ * The back link, the browser's Back and Escape each step out of a drilled chart, one level at a time.
+ *
+ * Needs: a tab — it shows `treemap` itself.
+ * Leaves: the treemap it started from, with nothing left to go back to; nothing later reads it.
+ */
 async function goingBack(tab) {
   const back = () => tab.eval("document.getElementById('back').hidden ? '' : document.getElementById('back').textContent");
   const heading = () => tab.eval("document.getElementById('heading').textContent");
@@ -1375,6 +1438,12 @@ async function goingBack(tab) {
   check('and back twice is where it started', (await heading()) === 'treemap: expenses' && (await back()) === '', await heading());
 }
 
+/**
+ * A chart lists the same query as the other types, and a link follows it through the app.
+ *
+ * Needs: a tab — it shows `bar` itself.
+ * Leaves: the pie window Enter followed the link to; nothing later reads it.
+ */
 async function relatedCharts(tab) {
   await tab.show('bar');
   const links = await tab.eval("[...document.querySelectorAll('#also a')].map(a => a.textContent).join(' | ')");
@@ -1397,6 +1466,13 @@ async function relatedCharts(tab) {
   check('Enter on a focused link follows it', (await tab.heading()) === 'pie expenses', await tab.heading());
 }
 
+/**
+ * A window without its library, its app or hledger says so instead of doing nothing.
+ *
+ * Needs: a tab — it shows each window itself.
+ * Leaves: its own bar window with `window.opener` nulled and its requery bridge throwing —
+ * page state only, replaced by the next navigation.
+ */
 async function whenThingsGoWrong(tab) {
   await tab.show('line', 'light', '&library=no');
   check('without the library, the numbers stand alone and the window says so',
@@ -1421,6 +1497,17 @@ async function whenThingsGoWrong(tab) {
  */
 const writesDone = (tab) => tab.until("!document.querySelector('#rows tr.writing') && !document.getElementById('status').classList.contains('busy')");
 
+/**
+ * The reconcile window lists, ticks, finishes and undoes, and reads its file back when another
+ * program changes it.
+ *
+ * Needs: a tab — every step opens its own window through showReconcile, which also points the
+ * module-level `spaceEntry` at the directory that window's writes go to. The live checks run
+ * before it in a full run, but nothing here reads them.
+ * Leaves: `spaceEntry.delay` and `.failNext` back at 0 and false after being raised and lowered
+ * inside it, its space's file edited, and that window's `change` bridge deleted — all replaced
+ * by the next showReconcile, or removed by cleanUp in the run's finally.
+ */
 async function reconciling(tab) {
   const text = (id) => tab.eval(`document.getElementById('${id}').innerText`);
   const difference = () => tab.eval("document.querySelector('#difference b').textContent");
@@ -1716,6 +1803,13 @@ async function reconciling(tab) {
 }
 
 
+/**
+ * A journal in another commodity, counting virtual lines, with its cleared lines hidden until
+ * asked for.
+ *
+ * Needs: a tab — it opens its own generic window.
+ * Leaves: that window with its hidden (cleared) lines shown; nothing later reads it.
+ */
 async function reconcileGeneric(tab) {
   await showReconcile(tab, { variant: 'generic', balance: '15640' });
   const seen = await tab.eval(`(() => {
@@ -1757,9 +1851,15 @@ async function reconcileGeneric(tab) {
     && /hide them/.test(revealed.line), JSON.stringify(revealed));
 }
 
-// A sticky bar that eats a third of the screen is worse than no sticky header, so the narrow
-// window is measured rather than eyeballed: the bar has to stay within a quarter of the height,
-// and the table has to keep its columns rather than lose them to the squeeze.
+/**
+ * A sticky bar that eats a third of the screen is worse than no sticky header, so the narrow
+ * window is measured rather than eyeballed: the bar has to stay within a quarter of the height,
+ * and the table has to keep its columns rather than lose them to the squeeze.
+ *
+ * Needs: a tab — it opens its own window; the device metrics override wraps the whole scenario
+ * in a try/finally.
+ * Leaves: the override cleared, so windows after it are measured at the run's 1100x900 again.
+ */
 async function reconcileNarrow(tab) {
   await tab.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 1000, deviceScaleFactor: 1, mobile: false });
   try {
@@ -1794,9 +1894,14 @@ async function reconcileNarrow(tab) {
   }
 }
 
-// The date cell has to still say the date after a line is ticked, whichever way it was ticked,
-// and the editor must never be left sitting over a row. A date you cannot see looks like it
-// vanished when the line was checked, which is how the window was reported.
+/**
+ * The date cell has to still say the date after a line is ticked, whichever way it was ticked,
+ * and the editor must never be left sitting over a row. A date you cannot see looks like it
+ * vanished when the line was checked, which is how the window was reported.
+ *
+ * Needs: a tab — every step opens its own window through showReconcile.
+ * Leaves: a fixture window with its date editor closed by Escape.
+ */
 async function reconcileDateEditing(tab) {
   const read = () => tab.eval(`(() => {
     const tr = document.querySelector('#rows tr[data-id]');
@@ -1995,9 +2100,15 @@ async function reconcileDateEditing(tab) {
     !escaped.editor && escaped.checked === 'false' && onShow(escaped), JSON.stringify(escaped));
 }
 
-// Changing a transaction's date is an explicit act: the date is a button that opens an editor in
-// place, Alt+Up/Down steps it onto a neighbouring day, and both go through the same checks. There
-// is no drag and drop, so a row is clicked to tick it and nothing on it can move it.
+/**
+ * Changing a transaction's date is an explicit act: the date is a button that opens an editor in
+ * place, Alt+Up/Down steps it onto a neighbouring day, and both go through the same checks. There
+ * is no drag and drop, so a row is clicked to tick it and nothing on it can move it.
+ *
+ * Needs: a tab — every step opens its own window through showReconcile.
+ * Leaves: a read-only window (its last one is opened `writable: false`) and its space's file
+ * with dates moved in it; both are replaced by the next window.
+ */
 async function reconcileDates(tab) {
   await showReconcile(tab);
   // Editing a date where it is, and the floor: a date before the asserted balance is refused,
@@ -2220,8 +2331,15 @@ async function reconcileDates(tab) {
     && (await tab.eval('window.__changed.length')) === 0, await tab.eval("document.getElementById('status').textContent"));
 }
 
-// Where the cleared marks are written is the person's choice, and the window has to show it,
-// carry it in every request, and remember it.
+/**
+ * Where the cleared marks are written is the person's choice, and the window has to show it,
+ * carry it in every request, and remember it.
+ *
+ * Needs: a tab — it opens its own window, and edits that window's own space file to make a
+ * transaction whose marks disagree with themselves.
+ * Leaves: the style back on `posting` with the preview closed; the edited file dies with the
+ * space when the next window opens.
+ */
 async function reconcileStyle(tab) {
   await showReconcile(tab, { balance: '5670000' });
   const initial = await tab.eval("({ value: document.getElementById('style').value, options: [...document.querySelectorAll('#style option')].map((o) => o.value) })");
@@ -2285,9 +2403,16 @@ async function reconcileStyle(tab) {
   await tab.eval("document.querySelector('.conflicts p[data-id]') && document.getElementById('cancel').click()");
 }
 
-// A journal kept by marking transactions, with its balance last asserted a while back: the
-// window has to show that finished work as done, say where the list starts, and open at what is
-// left. It gets a window of its own because it opens in a different state from the rest.
+/**
+ * A journal kept by marking transactions, with its balance last asserted a while back: the
+ * window has to show that finished work as done, say where the list starts, and open at what is
+ * left. It gets a window of its own because it opens in a different state from the rest.
+ *
+ * Needs: a tab — it opens its own marked window, twice.
+ * Leaves: the last window of the run on screen: the coverage collect after it is what counts
+ * that page, since no show follows; the node check's coverage is merged after it and the floors
+ * are read from both.
+ */
 async function reconcileAlreadyCleared(tab) {
   await showReconcile(tab, { variant: 'marked', balance: '5670000' });
   const opened = await tab.eval(`(() => ({
@@ -2373,6 +2498,15 @@ async function reconcileAlreadyCleared(tab) {
     JSON.stringify(zero));
 }
 
+/**
+ * Balances are expected, transactions edited, and postings found under other accounts moved in.
+ *
+ * Needs: a tab — every step opens its own `lines` window through showReconcile, so nothing the
+ * scenario before left on its page is read; `spaceEntry` always points at the space of the
+ * window on screen.
+ * Leaves: a fresh window whose `source` bridge answers null (page state, gone with the next
+ * navigation) and its space's file edited, which no later window sees.
+ */
 async function reconcileRunning(tab) {
   const text = (id) => tab.eval(`document.getElementById('${id}').innerText`);
   const cell = (row, column) => tab.eval(`document.querySelectorAll('#rows tr[data-id]')[${row}].children[${column}].textContent.trim()`);
@@ -2766,6 +2900,15 @@ async function reconcileRunning(tab) {
     /^fixture\.journal cannot be shown here\.$/.test(fileSaid), fileSaid.slice(0, 120));
 }
 
+/**
+ * The editor opens a file, saves it through the app, and says plainly when it cannot.
+ *
+ * Needs: a tab; it shows `edit` itself. Runs before the reconcile block in a full run even
+ * though it is the last one defined.
+ * Leaves: the no-library editor window on screen and one `beforeunload` in `tab.dialogs`,
+ * which only ever grows: only edit-window registers that dialog and this is the only scenario
+ * that shows an editor, so the entry it reads is its own.
+ */
 async function theEditor(tab) {
   const status = () => tab.eval("document.getElementById('status').textContent");
   const save = async () => {
@@ -2848,6 +2991,11 @@ try {
     return height;
   })()`);
   if (!lineHeight) throw new Error('text lays out 0 pixels high, so this machine has no fonts Chrome can use: install one, or set FONTCONFIG_FILE');
+  // The run as the scenarios it is made of. Each declares what it needs from the one before it
+  // and what it leaves for the one after in its own comment above the function. What crosses a
+  // boundary is `tab`, `downloads`, `tab.dialogs` (which only grows), `spaceEntry` (whichever
+  // window showReconcile opened last) and the coverage every show collects — merged once more
+  // after the last scenario, with the node check's own coverage merged into it below.
   // ONLY=reconcile runs the reconcile checks alone, for working on them; the coverage floor is
   // then not checked, since most of the measured files were never loaded.
   if (!ONLY) {
