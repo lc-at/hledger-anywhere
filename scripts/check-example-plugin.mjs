@@ -329,9 +329,11 @@ check('an axis label is short: $1,200, $12.5k, $1.5M',
 
 check('the keys are the ones the footer lists',
   keyFor({ key: 'Escape' }) === 'back' && keyFor({ key: 'ArrowLeft' }) === 'previous'
-  && keyFor({ key: 'ArrowRight' }) === 'next' && keyFor({ key: '+' }) === 'zoom-in'
-  && keyFor({ key: '-' }) === 'zoom-out' && keyFor({ key: '0' }) === 'reset'
+  && keyFor({ key: 'ArrowRight' }) === 'next' && keyFor({ key: '0' }) === 'reset'
   && keyFor({ key: 's' }) === 'save-svg' && keyFor({ key: 'p' }) === 'save-png'
+  // The axis and zoom keys are the mouse's now: a drag on an axis, the wheel.
+  && ['+', '-', '_', '=', 'y', 'Y', 'x', 'X'].every((key) => keyFor({ key }) === null)
+  && !/y axis|x axis|zoom in, out/.test(keysLine())
   && KEYS.every(([key]) => keysLine().includes(key)), keysLine());
 check('and a key with a modifier is left to the browser',
   keyFor({ key: 's', ctrlKey: true }) === null && keyFor({ key: 'p', metaKey: true }) === null && keyFor({ key: 'a' }) === null, '');

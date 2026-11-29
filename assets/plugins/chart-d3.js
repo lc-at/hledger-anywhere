@@ -615,6 +615,41 @@ export function onEdge(event, element) {
     && event.clientX >= frame.left && event.clientX <= frame.right;
 }
 
+/** How wide an axis handle is at least, so a thumb finds it however narrow the margin is. */
+const FINGER = 20;
+
+/** A press that landed on an axis handle: there the pointer scales the axis, not the plot. */
+function onAxis(event) {
+  const node = event.target;
+  return Boolean(node && node.closest && node.closest('[data-axis]'));
+}
+
+/**
+ * The invisible handles along an axis, over the labels they sit on.
+ *
+ * A chart draws one per axis it can rescale, and none where the axis is bands of periods or a
+ * ring: the strip is what the window's drag and double-click ask for `data-axis`, so a chart
+ * with no handle answers nothing. Each strip is a finger wide at least and stops short of the
+ * frame's resize edge, so the three presses never claim the same pixels. Transparent, and out
+ * of a saved picture with the other interaction layers (`data-transient`).
+ *
+ * `gutter` is the left margin the value axis' labels live in; `width`/`height` are the svg's.
+ */
+export function axisHandles(root, axis, { gutter = 0, width, height }) {
+  const strips = [];
+  // The time axis goes down first and the value axis over it, so a press in the corner is the
+  // one a vertical drag scales.
+  if (axis.x) strips.push(['x', { x: 0, y: height - EDGE - FINGER, width, height: FINGER }]);
+  if (axis.y) strips.push(['y', { x: 0, y: 0, width: Math.max(gutter, FINGER), height: height - EDGE }]);
+  for (const [name, box] of strips) {
+    root.append('rect')
+      .attr('data-transient', '').attr('data-axis', name)
+      .attr('fill', 'transparent')
+      .attr('x', box.x).attr('y', box.y)
+      .attr('width', box.width).attr('height', box.height);
+  }
+}
+
 /** How tall a chart wants to be, before it is drawn. The charts may grow their frame. */
 export function heightFor(kind, data) {
   if (kind === 'bar') return Math.min(900, Math.max(180, data.rows.length * 30 + 50));
@@ -726,7 +761,7 @@ export function nothing(root, colors, message = 'Nothing to draw.') {
  * Draw whichever chart the kind names, and hand back what the keyboard can do to it.
  *
  * `state` survives a redraw: which series are hidden, and the zoom. The returned controls are
- * the keys' half of the bargain: `step`, `zoomBy` and `reset` on the charts where they mean
+ * the keys' half of the bargain: `step` and `reset` on the charts where they mean
  * something, and nothing elsewhere.
  */
 export function render(kind, svg, data, colors, hooks, state = {}) {
@@ -975,13 +1010,14 @@ function drawSeries(svg, model, colors, hooks, state) {
       state.pending = setTimeout(() => hooks.pick(series.label), DOUBLE_CLICK);
     });
 
-  // Zoom along time only, and not from the edge the frame's resize begins on.
+  // Zoom along time only, and not from the edge the frame's resize begins on or the strips
+  // that scale an axis: a press there is that axis's, whether it pans or pinches.
   const zoom = d3.zoom()
     .scaleExtent([1, most])
     .extent([[margin.left, 0], [width - margin.right, height]])
     .translateExtent([[margin.left, -Infinity], [width - margin.right, Infinity]])
     .clickDistance(4)
-    .filter((event) => most > 1 && event.type !== 'dblclick' && !event.button && !onEdge(event, svg))
+    .filter((event) => most > 1 && event.type !== 'dblclick' && !event.button && !onEdge(event, svg) && !onAxis(event))
     .on('zoom', (event) => {
       state.transform = event.transform;
       place(event.transform.rescaleX(x0));
@@ -993,6 +1029,7 @@ function drawSeries(svg, model, colors, hooks, state) {
   });
   place(x0);
   if (state.transform && most > 1) root.call(zoom.transform, state.transform);
+  axisHandles(root, { y: true, x: true }, { gutter: margin.left, width, height });
 
   return {
     step(direction) {
@@ -1004,11 +1041,6 @@ function drawSeries(svg, model, colors, hooks, state) {
         root.call(zoom.translateTo, x0(state.at), height / 2);
       }
       mark(state.at);
-    },
-    zoomBy(factor) {
-      if (most <= 1) return;
-      const centre = state.at !== null && state.at !== undefined ? x(state.at) : (margin.left + width - margin.right) / 2;
-      root.transition().duration(180).call(zoom.scaleBy, factor, [centre, height / 2]);
     },
     ySpan(factor) {
       state.yDomain = retarget(y.domain(), factor);
@@ -1094,6 +1126,7 @@ function drawBar(svg, model, colors, hooks, state) {
     .attr('fill', colors.dim).attr('font-size', 11)
     .style('pointer-events', 'none')
     .text((row) => amountOf(row.value, unit));
+  axisHandles(root, { x: true }, { width, height });
   return {
     xSpan(factor) {
       state.xDomain = retarget(x.domain(), factor);
@@ -1161,6 +1194,7 @@ function drawColumns(svg, model, colors, hooks, state) {
     root.append('text').attr('x', x(at) + x.bandwidth() / 2).attr('y', height - margin.bottom + 18)
       .attr('text-anchor', 'middle').attr('fill', colors.dim).attr('font-size', 11).text(period);
   });
+  axisHandles(root, { y: true }, { gutter: margin.left, width, height });
   return {
     ySpan(factor) {
       state.yDomain = retarget(y.domain(), factor);
@@ -1509,6 +1543,7 @@ function drawWaterfall(svg, data, colors, hooks, state) {
         .attr('stroke', colors.dim).attr('stroke-dasharray', '2 3');
     }
   });
+  axisHandles(root, { y: true }, { gutter: margin.left, width, height });
   return {
     ySpan(factor) {
       state.yDomain = retarget(y.domain(), factor);

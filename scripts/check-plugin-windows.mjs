@@ -845,13 +845,13 @@ async function zooming(tab) {
   await tab.key('0', { code: 'Digit0', keyCode: 48, text: '0' });
   await sleep(400);
   check('0 resets the zoom', (await labels()) === first, await labels());
-  await tab.key('+', { code: 'Equal', keyCode: 187, text: '+' });
+  await tab.mouse('mouseWheel', left + width / 2, top + height / 2, { deltaX: 0, deltaY: -500 });
   await sleep(300);
-  check('+ zooms in', (await labels()) !== first, await labels());
-  await tab.key('-', { code: 'Minus', keyCode: 189, text: '-' });
+  check('the wheel zooms in again', (await labels()) !== first, await labels());
+  await tab.mouse('mouseWheel', left + width / 2, top + height / 2, { deltaX: 0, deltaY: 500 });
   await sleep(300);
-  check('and - zooms back out', (await labels()) === first, await labels());
-  await tab.key('+', { code: 'Equal', keyCode: 187, text: '+' });
+  check('and wheeling the other way zooms back out', (await labels()) === first, await labels());
+  await tab.mouse('mouseWheel', left + width / 2, top + height / 2, { deltaX: 0, deltaY: -500 });
   await sleep(300);
   for (let step = 0; step < 40; step += 1) await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
   await sleep(400);
@@ -863,12 +863,13 @@ async function zooming(tab) {
 }
 
 /**
- * The frame's bottom edge resizes it, and the axis keys widen and narrow what the axes show.
+ * The frame's bottom edge resizes it, and an axis strip scales the axis it sits on.
  *
  * A drag is driven the way a person drives one — press, move, release, through the input
- * events — and every axis press is read back from the axis text it changed, since that text
- * is what the keys promise. The drag on the line chart runs sideways as well as down, so a
- * pan the zoom should have refused would move the period labels and fail the same check.
+ * events, mouse or touch — and every scale is read back from the axis text it changed, since
+ * that text is what the strips promise. The drag on the line chart runs sideways as well as
+ * down, so a pan the zoom should have refused would move the period labels and fail the same
+ * check.
  */
 async function edgesAndAxes(tab) {
   const frameBox = () => tab.eval("(() => { const b = document.querySelector('.frame').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()");
@@ -881,16 +882,17 @@ async function edgesAndAxes(tab) {
   const asked = () => tab.eval('window.__asked.length');
   const keys = () => tab.eval("document.getElementById('keys').textContent");
   const cursor = () => tab.eval("getComputedStyle(document.querySelector('.frame')).cursor");
-  const axisKey = (key) => tab.key(key, {
-    code: `Key${key.toUpperCase()}`,
-    keyCode: key.toUpperCase().charCodeAt(0),
-    text: key,
-    ...(key === key.toUpperCase() ? { modifiers: 8 } : {}),
-  });
   const edge = async () => {
     const [left, top, width, height] = await frameBox();
     return [left + width / 2, top + height - 6];
   };
+  /** Where an axis's strip is on screen, or null when this chart draws none there. */
+  const strip = (axis) => tab.eval(`(() => {
+    const r = document.querySelector('#chart rect[data-axis=${axis}]');
+    if (!r) return null;
+    const b = r.getBoundingClientRect();
+    return [b.left, b.top, b.width, b.height];
+  })()`);
   const drag = async (from, to) => {
     await tab.mouse('mouseMoved', from[0], from[1]);
     await tab.mouse('mousePressed', from[0], from[1], { button: 'left', clickCount: 1 });
@@ -899,6 +901,30 @@ async function edgesAndAxes(tab) {
     await sleep(150); // a few frames of redraw while the pointer is held
     await tab.mouse('mouseReleased', to[0], to[1], { button: 'left', clickCount: 1 });
     await sleep(250);
+  };
+  /** A drag along an axis's strip: down/right widens, up/left narrows. */
+  const axisDrag = async (axis, dx, dy) => {
+    const box = await strip(axis);
+    if (!box) return false;
+    const from = [box[0] + box[2] / 2, box[1] + box[3] / 2];
+    await drag(from, [from[0] + dx, from[1] + dy]);
+    return true;
+  };
+  /** The same drag made by a finger: touch start, moves, lift, through the input events. */
+  const touchDrag = async (from, to) => {
+    await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from[0], y: from[1], id: 1 }] });
+    await tab.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: (from[0] + to[0]) / 2, y: (from[1] + to[1]) / 2, id: 1 }] });
+    await tab.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: to[0], y: to[1], id: 1 }] });
+    await sleep(150);
+    await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(250);
+  };
+  const axisTouch = async (axis, dx, dy) => {
+    const box = await strip(axis);
+    if (!box) return false;
+    const from = [box[0] + box[2] / 2, box[1] + box[3] / 2];
+    await touchDrag(from, [from[0] + dx, from[1] + dy]);
+    return true;
   };
 
   await tab.show('daily');
@@ -929,57 +955,98 @@ async function edgesAndAxes(tab) {
   check('a double-click on the edge gives the height back', (await frameBox())[3] === tall, String((await frameBox())[3]));
 
   const yBefore = await money();
-  await axisKey('Y');
-  await sleep(80);
+  await axisDrag('y', 0, 120);
   const yWide = await money();
-  check('Y widens the y axis, its ticks saying so', yWide !== yBefore && yWide !== '', `${yBefore} -> ${yWide}`);
-  await axisKey('y');
-  await sleep(80);
+  check('dragging the y axis down widens it, its ticks saying so', yWide !== yBefore && yWide !== '', `${yBefore} -> ${yWide}`);
+  check('and the drag is not a click: nothing under the strip was opened', (await asked()) === 0, String(await asked()));
+  await axisDrag('y', 0, -240);
   const yNarrow = await money();
-  check('and y narrows it again', yNarrow !== yWide, `${yWide} -> ${yNarrow}`);
-  check('the axis keys are written under the chart',
-    /y Y y axis in, out/.test(await keys()) && /x X x axis in, out/.test(await keys()), await keys());
+  check('dragging it up narrows it again', yNarrow !== yWide, `${yWide} -> ${yNarrow}`);
+  check('the line under the chart says what the mouse does with the axes',
+    /drag an axis to scale it · double-click an axis to reset it/.test(await keys()), await keys());
+  check('and no longer names the axis keys it replaced', !/y axis|x axis/.test(await keys()), await keys());
 
   const xBefore = await periods();
-  await axisKey('X');
-  await sleep(80);
-  const xNarrow = await periods();
-  check('X narrows the x axis to fewer periods', xNarrow !== xBefore && xNarrow !== '', `${xBefore} -> ${xNarrow}`);
-  await axisKey('x');
-  await sleep(80);
-  check('and x widens it back to exactly where it was', (await periods()) === xBefore, await periods());
+  await axisDrag('x', 120, 0);
+  const xWide = await periods();
+  check('dragging the x axis right widens it, fewer periods saying so', xWide !== xBefore && xWide !== '', `${xBefore} -> ${xWide}`);
+  await axisDrag('x', -120, 0);
+  check('and left takes it back to exactly where it was', (await periods()) === xBefore, await periods());
 
-  // A chart whose x axis is bands of periods has no x scale to widen, and says so.
+  // The keys the mouse replaced are gone: pressing them is no longer a way to move an axis.
+  const quiet = [await money(), await periods()];
+  for (const key of ['y', 'Y', 'x', 'X']) {
+    await tab.key(key, { code: `Key${key.toUpperCase()}`, keyCode: key.toUpperCase().charCodeAt(0), text: key, ...(key === key.toUpperCase() ? { modifiers: 8 } : {}) });
+  }
+  check('the y and x keys are gone: pressing them changes nothing',
+    (await money()) === quiet[0] && (await periods()) === quiet[1], `${quiet.join(' / ')} -> ${await money()} / ${await periods()}`);
+
+  // A chart whose x axis is bands of periods has no scale to drag along it, and says so by
+  // drawing no strip there.
   await tab.show('columns');
-  const bandKeys = await keys();
-  check('a chart whose x axis is bands leaves the x keys out of the line under it',
-    /y Y y axis in, out/.test(bandKeys) && !/x X/.test(bandKeys), bandKeys);
+  check('a chart whose x axis is bands draws no strip along it',
+    !(await strip('x')) && Boolean(await strip('y')), JSON.stringify([await strip('x'), await strip('y')]));
   const bandX = await periods();
-  await axisKey('x');
-  await sleep(80);
-  check('so x does nothing to it', (await periods()) === bandX, await periods());
+  const [bandLeft, bandTop, bandWidth, bandHeight] = await frameBox();
+  await drag([bandLeft + bandWidth / 2, bandTop + bandHeight - 22], [bandLeft + bandWidth / 2 + 120, bandTop + bandHeight - 22]);
+  check('so dragging there does nothing', (await periods()) === bandX, await periods());
   const bandY = await money();
-  await axisKey('y');
-  await sleep(80);
-  check('while y still rescales its value axis', (await money()) !== bandY, `${bandY} -> ${await money()}`);
+  await axisDrag('y', 0, 120);
+  check('while dragging its y strip still rescales the value axis', (await money()) !== bandY, `${bandY} -> ${await money()}`);
 
   await tab.show('daily');
   const fitY = await money();
   const fitX = await periods();
   const fitSpot = await tab.eval("document.querySelector('#chart circle').getAttribute('cx')");
-  await tab.key('+', { code: 'Equal', keyCode: 187, text: '+' });
+  const [zoomLeft, zoomTop, zoomWidth, zoomHeight] = await frameBox();
+  await tab.mouse('mouseWheel', zoomLeft + zoomWidth / 2, zoomTop + zoomHeight / 2, { deltaX: 0, deltaY: -500 });
   await sleep(300);
-  check('+ moves the marks into the zoom', (await tab.eval("document.querySelector('#chart circle').getAttribute('cx')")) !== fitSpot,
+  check('the wheel moves the marks into the zoom', (await tab.eval("document.querySelector('#chart circle').getAttribute('cx')")) !== fitSpot,
     `${fitSpot} -> ${await tab.eval("document.querySelector('#chart circle').getAttribute('cx')")}`);
-  await axisKey('Y');
-  await sleep(80);
-  check('Y rescales the value axis under the zoom', (await money()) !== fitY, `${fitY} -> ${await money()}`);
+  await axisDrag('y', 0, 120);
+  check('dragging the y axis rescales the value axis under the zoom', (await money()) !== fitY, `${fitY} -> ${await money()}`);
   await tab.key('0', { code: 'Digit0', keyCode: 48, text: '0' });
   await sleep(400);
   check('0 puts the axes back to their fitted ticks', (await money()) === fitY && (await periods()) === fitX,
     `${await money()} / ${await periods()}`);
   check('and clears the zoom', (await tab.eval("document.querySelector('#chart circle').getAttribute('cx')")) === fitSpot,
     await tab.eval("document.querySelector('#chart circle').getAttribute('cx')"));
+
+  // A double-click on one axis gives only that axis back; the other's override stays.
+  await axisDrag('y', 0, 120);
+  await axisDrag('x', 120, 0);
+  const bothY = await money();
+  const bothX = await periods();
+  check('dragging both strips scales both axes', bothY !== fitY && bothX !== fitX, `${bothY} / ${bothX}`);
+  const yStrip = await strip('y');
+  await tab.click(yStrip[0] + yStrip[2] / 2, yStrip[1] + yStrip[3] / 2, 2);
+  await sleep(300);
+  check('a double-click on the y axis fits only the y axis',
+    (await money()) === fitY && (await periods()) === bothX, `${await money()} / ${await periods()}`);
+  const xStrip = await strip('x');
+  await tab.click(xStrip[0] + xStrip[2] / 2, xStrip[1] + xStrip[3] / 2, 2);
+  await sleep(300);
+  check('and on the x axis only the x axis', (await periods()) === fitX, await periods());
+
+  // A finger scales an axis the same way: the strips hold the touch instead of letting the
+  // browser scroll or pinch it away.
+  const touchY = await money();
+  await axisTouch('y', 0, 100);
+  check('a touch drag on the y axis scales it', (await money()) !== touchY, `${touchY} -> ${await money()}`);
+  const touchX = await periods();
+  await axisTouch('x', 120, 0);
+  check('and a touch drag on the x axis scales it too', (await periods()) !== touchX, `${touchX} -> ${await periods()}`);
+
+  // On a phone: the window sizes itself to the screen, and only the chart holds its gestures.
+  await tab.show('line');
+  const phone = await tab.eval(`(() => ({
+    viewport: Boolean(document.querySelector('meta[name=viewport]')),
+    frame: getComputedStyle(document.querySelector('.frame')).touchAction,
+    strip: getComputedStyle(document.querySelector('#chart rect[data-axis=y]')).touchAction,
+    table: getComputedStyle(document.querySelector('#table')).touchAction,
+  }))()`);
+  check('the window sizes itself for a phone, and only the chart refuses to scroll',
+    phone.viewport && phone.frame === 'none' && phone.strip === 'none' && phone.table === 'auto', JSON.stringify(phone));
 
   // A circle pack reaches the very bottom of its frame, so its drag ends over a mark: the
   // press in the edge must stay the resize's and not become a click that opens the account.
@@ -1007,25 +1074,21 @@ async function edgesAndAxes(tab) {
   await sleep(200);
   check('and a double-click fits it to its own rule again', (await frameBox())[3] === mapTall, String((await frameBox())[3]));
 
-  // Every chart whose axis is a numerical one answers its keys, read back from its ticks.
+  // Every chart whose axis is a numerical one draws a strip on it, read back from its ticks.
   const yMissed = [];
-  for (const [name, key] of [['waterfall', 'Y'], ['cashflow', 'Y'], ['loglines', 'y']]) {
+  for (const name of ['waterfall', 'cashflow', 'loglines']) {
     await tab.show(name);
     const before = await money();
-    await axisKey(key);
-    await sleep(80);
-    if ((await money()) === before) yMissed.push(name);
+    if (!(await axisDrag('y', 0, 100)) || (await money()) === before) yMissed.push(name);
   }
-  check('the y keys rescale the value axis of every chart that draws one', yMissed.length === 0, yMissed.join());
+  check('dragging the y strip rescales the value axis of every chart that draws one', yMissed.length === 0, yMissed.join());
   const xMissed = [];
-  for (const [name, key] of [['bar', 'x'], ['budget', 'x'], ['swarm', 'x']]) {
+  for (const name of ['bar', 'budget', 'swarm']) {
     await tab.show(name);
     const before = await all();
-    await axisKey(key);
-    await sleep(80);
-    if ((await all()) === before) xMissed.push(name);
+    if (!(await axisDrag('x', 100, 0)) || (await all()) === before) xMissed.push(name);
   }
-  check('the x keys rescale the x axis of every chart with a continuous one', xMissed.length === 0, xMissed.join());
+  check('dragging the x strip rescales the x axis of every chart with a continuous one', xMissed.length === 0, xMissed.join());
   check('and none of it leaves an error behind', tab.errors.length === 0, tab.errors.join(' | '));
 }
 

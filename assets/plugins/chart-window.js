@@ -11,8 +11,9 @@
  * following one, a link above the title goes back, as do Escape and the browser's Back;
  * everything else you can do is done to the chart itself, which is what a chart is for:
  * hover or Tab to a mark for its numbers, click a legend entry to hide a series, scroll to zoom
- * and drag to pan through time, double-click to reset, click or Enter on a mark to chart that
- * account on its own, and Escape to go back. The keys are listed under the chart.
+ * and drag to pan through time, drag an axis to scale it and double-click the axis to give it
+ * back, double-click to reset, click or Enter on a mark to chart that account on its own, and
+ * Escape to go back. The keys are listed under the chart.
  *
  * Shared by both sides of the plugin. The plugin imports `page` to write the window; the window
  * imports `mount` to draw it. Everything that decides what a chart shows is a plain function
@@ -210,13 +211,13 @@ export function viewOf(original) {
 
 // --------------------------------------------------------------------------- the page
 
-/** The keys, as the window's footer says them: only the ones this chart can answer. */
+/** The keys, as the window's footer says them, and what the mouse can do to the axes. */
 export function keysLine(animated = false, axes = { y: true, x: true }) {
   const keys = animated ? [['Space', 'play, pause'], ...KEYS.map(([key, action]) => (key === '← →' ? [key, 'step a period'] : [key, action]))] : KEYS;
-  const offered = { 'y Y': axes.y, 'x X': axes.x };
-  return keys
-    .filter(([key]) => offered[key] !== false)
-    .map(([key, action]) => `${key} ${action}`).join(' · ');
+  const line = keys.map(([key, action]) => `${key} ${action}`).join(' · ');
+  // Only a chart with a numerical axis has a scale to drag: a band or a ring is named nowhere
+  // rather than promised and refused, as the axis keys used to say of it.
+  return axes.y || axes.x ? `${line} · drag an axis to scale it · double-click an axis to reset it` : line;
 }
 
 /**
@@ -246,7 +247,7 @@ export function page({ report, colors, title, command, token, kind, options = {}
     .replace(/</g, '\\u003c');
   const dark = !isLight(colors.background);
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title>
 <style>
   :root { color-scheme: ${dark ? 'dark' : 'light'}; }
   body { margin:0; background:${colors.background}; color:${colors.foreground};
@@ -254,10 +255,15 @@ export function page({ report, colors, title, command, token, kind, options = {}
   main { max-width:960px; margin:0 auto; padding:24px 24px 40px; }
   h1 { font-size:18px; font-weight:600; margin:0 0 2px; }
   .sub { color:${colors.dim}; margin:0 0 14px; }
-  .frame { position:relative; height:${view.height}px; }
+  .frame { position:relative; height:${view.height}px;
+    /* Every gesture inside the chart is the chart's: the edge resize, an axis drag, the
+       wheel and the pinch. The rest of the page still scrolls under a finger. */
+    touch-action:none; }
   /* The bottom edge of the frame is its resize handle: held there, it changes height, and the
      chart's own text is not dragged into a selection while it moves. */
   .frame.holding { cursor:ns-resize; user-select:none; }
+  /* The axis strips carry this too, for the day the frame's own rule is not enough. */
+  [data-axis] { touch-action:none; }
   svg.chart { display:block; width:100%; height:100%; overflow:visible; }
   svg.chart :focus { outline:none; }
   .legend { display:flex; flex-wrap:wrap; gap:4px 16px; list-style:none; margin:0 0 12px; padding:0; font-size:12px; }
@@ -558,14 +564,6 @@ export function mount(root = document) {
     }
     if (action === 'previous' && controls.step) controls.step(-1);
     if (action === 'next' && controls.step) controls.step(1);
-    if (action === 'zoom-in' && controls.zoomBy) controls.zoomBy(1.6);
-    if (action === 'zoom-out' && controls.zoomBy) controls.zoomBy(1 / 1.6);
-    // One press on an axis key widens or narrows that axis by a third; the chart that owns
-    // the axis sets the span, and the window draws it again.
-    if (action === 'y-in' && controls.ySpan) { controls.ySpan(1 / 1.35); paint(); }
-    if (action === 'y-out' && controls.ySpan) { controls.ySpan(1.35); paint(); }
-    if (action === 'x-in' && controls.xSpan) { controls.xSpan(1 / 1.35); paint(); }
-    if (action === 'x-out' && controls.xSpan) { controls.xSpan(1.35); paint(); }
     if (action === 'reset') {
       const scaled = view.xDomain || view.yDomain;
       view.xDomain = null;
@@ -596,11 +594,12 @@ export function mount(root = document) {
     timer = setTimeout(() => paint(), 120);
   });
 
-  // The bottom edge of the frame resizes it: pressed in the strip along it, held, dragged.
-  // The strip is the resize handle, so a press in it is the drag's and never a mark's click,
-  // and the chart's own zoom starts no pan there either — chart-d3's filter asks `onEdge`
-  // the same question this does.
+  // The bottom edge of the frame resizes it, and an axis strip scales its axis: pressed in
+  // one of them, held, dragged. Each strip is the drag's and never a mark's click, and the
+  // chart's own zoom starts no pan there either — chart-d3's filter asks `onEdge` and
+  // `onAxis` the same questions this does.
   let held = null;
+  let scaled = null;
   let staleClick = false;
   let queued = null;
   const redrawSoon = () => {
@@ -618,24 +617,70 @@ export function mount(root = document) {
     holder.style.height = `${height}px`;
     redrawSoon();
   };
+  /**
+   * Which axis handle the event landed on.
+   *
+   * A press captures the pointer, and a click or double-click that follows a captured press
+   * reports the capturing element rather than the strip it began on — so when the target has
+   * no handle on it, the point itself is asked what is under it.
+   */
+  const axisOf = (event) => {
+    const found = event.target instanceof Element ? event.target.closest('[data-axis]') : null;
+    if (found) return found;
+    const at = holder.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    return at instanceof Element ? at.closest('[data-axis]') : null;
+  };
   holder.addEventListener('pointerdown', (event) => {
     staleClick = false;
-    if (event.button !== 0 || !onEdge(event, holder)) return;
-    held = { at: event.clientY, height: holder.getBoundingClientRect().height };
+    if (event.button !== 0) return;
+    if (onEdge(event, holder)) {
+      held = { at: event.clientY, height: holder.getBoundingClientRect().height };
+      holder.setPointerCapture(event.pointerId);
+      holder.classList.add('holding');
+      return;
+    }
+    const strip = axisOf(event);
+    const axis = strip && strip.getAttribute('data-axis');
+    // A chart that cannot rescale this axis draws no strip; one that draws one but is
+    // mid-animation answers nothing here either, so the press is left alone.
+    if (!axis || !controls[`${axis}Span`]) return;
+    scaled = { axis, at: axis === 'y' ? event.clientY : event.clientX };
     holder.setPointerCapture(event.pointerId);
     holder.classList.add('holding');
   });
+  /**
+   * A pixel of drag is a fixed share of the span: `e^(delta/220)` makes 220px one e-fold
+   * (×2.72), so a short 66px tug is ×1.35, a drag across a 400px chart multiplies the span by
+   * about six, and pulling down and pushing back up returns exactly where it began. Up is
+   * narrower, down wider — the thumb pulls the scale with it. `retarget` refuses a span that
+   * would flatten to nothing, so a drag can narrow but never collapse or NaN the domain.
+   */
+  const scaleBy = (axis, delta) => {
+    const span = controls[`${axis}Span`];
+    if (span && delta) span(Math.exp(delta / 220));
+  };
   holder.addEventListener('pointermove', (event) => {
     if (held) {
       const height = Math.min(3000, Math.max(140, held.height + event.clientY - held.at));
       if (height !== view.height) resizeTo(height);
       return;
     }
-    holder.style.cursor = onEdge(event, holder) ? 'ns-resize' : '';
+    if (scaled) {
+      holder.style.cursor = scaled.axis === 'y' ? 'ns-resize' : 'ew-resize';
+      const now = scaled.axis === 'y' ? event.clientY : event.clientX;
+      scaleBy(scaled.axis, now - scaled.at);
+      scaled.at = now;
+      redrawSoon();
+      return;
+    }
+    const strip = axisOf(event);
+    holder.style.cursor = onEdge(event, holder) ? 'ns-resize'
+      : strip ? (strip.getAttribute('data-axis') === 'y' ? 'ns-resize' : 'ew-resize') : '';
   });
   const letGo = (event, click) => {
-    if (!held) return;
+    if (!held && !scaled) return;
     held = null;
+    scaled = null;
     holder.classList.remove('holding');
     staleClick = click;
     if (holder.hasPointerCapture(event.pointerId)) holder.releasePointerCapture(event.pointerId);
@@ -649,12 +694,21 @@ export function mount(root = document) {
     event.preventDefault();
   }, true);
   // A double-click on the edge gives the height back: the one the chart asks for, worked out
-  // again rather than remembered, so a chart that wants a different height gets its own.
+  // again rather than remembered, so a chart that wants a different height gets its own. A
+  // double-click on an axis gives only that axis back its fitted ticks — the other axis's
+  // override and the zoom stay as they are.
   holder.addEventListener('dblclick', (event) => {
-    if (!onEdge(event, holder)) return;
-    view.height = null;
-    delete holder.dataset.held;
-    holder.style.height = `${viewOf(state).height}px`;
+    if (onEdge(event, holder)) {
+      view.height = null;
+      delete holder.dataset.held;
+      holder.style.height = `${viewOf(state).height}px`;
+      paint();
+      return;
+    }
+    const strip = axisOf(event);
+    const axis = strip && strip.getAttribute('data-axis');
+    if (!axis || !controls[`${axis}Span`]) return;
+    view[`${axis}Domain`] = null;
     paint();
   });
 
