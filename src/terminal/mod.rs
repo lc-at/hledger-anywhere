@@ -816,31 +816,36 @@ pub fn paste(data: &str) -> Option<Paste> {
 }
 
 
-/// Commands that change the journal hledger reads, refused before anything runs.
+/// Commands that cannot work in this engine, refused before anything runs.
 ///
-/// hledger writes to a journal in four places: `add`, which prompts for entries
-/// and can never work here because the engine gets no input; `import`, which
-/// appends the transactions found in a file; `init`, which writes starter files;
-/// and `get`, which fetches data and prices over the network. Refusing them with
-/// a reason beats letting them report success and then discarding what they wrote.
-const WRITERS: &[&str] = &["add", "get", "import", "init"];
+/// Two reasons, in hledger 2's command set: a command that asks questions as it
+/// goes (`add`, `repl`) has no input to answer it, and a command that writes
+/// without `-o` (`import`, `init`, `get`) changes files no window is holding.
+/// Refusing them with a reason beats letting them report success and then
+/// discarding what they wrote.
+const WRITERS: &[&str] = &["add", "get", "import", "init", "repl"];
 
 /// Why `command` cannot run, when it is one of hledger's writers.
 ///
 /// `writable` says whether the loaded files came from an `open`ed directory and can be
-/// written back. It changes the reason, not the refusal: `add` is refused regardless
-/// (no stdin), `get` regardless (no network), and `import` regardless (not enabled).
+/// written back. It changes the reason, not the refusal: `add` and `repl` are refused
+/// regardless (no stdin), `get` regardless (no network), and `import` regardless
+/// (not enabled).
 pub fn read_only_refusal(command: &str, writable: bool) -> Option<String> {
     let (head, _) = split_first_token(command);
     if !WRITERS.contains(&head.as_str()) {
         return None;
     }
-    if head == "add" {
+    if head == "add" || head == "repl" {
+        let instead = if head == "add" {
+            format!("Add the entry in {} instead.", bold("edit"))
+        } else {
+            "Run the commands one at a time instead.".to_string()
+        };
         return Some(format!(
-            "{} asks questions as it goes, and the engine gets no input to answer them. \
-             Add the entry in {} instead.",
-            bold("add"),
-            bold("edit")
+            "{} asks questions as it goes, and the engine gets no input to answer them. {}",
+            bold(&head),
+            instead
         ));
     }
     if head == "get" {
@@ -1794,6 +1799,16 @@ mod tests {
                 let refusal = read_only_refusal(command, writable).expect(command);
                 assert!(refusal.contains("network"), "{refusal}");
                 assert!(refusal.contains("upload"), "{refusal}");
+            }
+        }
+
+        // `repl` prompts as it runs, like `add`, and is refused in either state
+        // with the advice to run the commands one at a time.
+        for command in ["repl", "repl -I"] {
+            for writable in [false, true] {
+                let refusal = read_only_refusal(command, writable).expect(command);
+                assert!(refusal.contains("no input"), "{refusal}");
+                assert!(refusal.contains("one at a time"), "{refusal}");
             }
         }
     }
