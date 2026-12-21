@@ -1140,14 +1140,14 @@ async function completeAtThePrompt({ tab }) {
       else break;
     }
     if (!rows.length) throw new Error('no menu above the prompt');
-    // The whole menu, not a sample: FLAGS holds 32 names and every one of them
+    // The whole menu, not a sample: FLAGS holds 41 names and every one of them
     // is a word for `balance`, laid out column-major and padded to the widest.
     const offered = rows.join(' ').split(/\s+/);
     const unique = new Set(offered);
-    if (unique.size !== 32 || !offered.every((word) => word.startsWith('-'))) {
-      throw new Error(`the menu holds ${unique.size} words, not the 32 flags: ${rows.join(' | ')}`);
+    if (unique.size !== 41 || !offered.every((word) => word.startsWith('-'))) {
+      throw new Error(`the menu holds ${unique.size} words, not the 41 flags: ${rows.join(' | ')}`);
     }
-    for (const flag of ['--tree', '--depth', '--real']) {
+    for (const flag of ['--tree', '--depth', '--real', '--chart', '--lang']) {
       if (!unique.has(flag)) throw new Error(`${flag} is not among the flags offered`);
     }
     // Escape is `menu_cancel`: the line goes back to what was typed...
@@ -1531,10 +1531,9 @@ async function pluginsAndScreenreader({ tab }) {
     const row = (name, summary) => `${name.padEnd(14)}  ${summary}`;
     const said = [
       row('chart', "chart hledger's numbers in a window: chart [options] <type> [query]"),
-      // `edit` is one of hledger's own words (HLEDGER_COMMANDS), so `list_plugins`
-      // replaces the manifest's summary with `shadowing_note`'s: the summary, then
-      // how to reach hledger's own instead.
-      row('edit', "edit a loaded journal in a window; hledger edit still runs hledger's own"),
+      // hledger 2 has no `edit` command of its own, so nothing shadows the plugin
+      // and its row is the manifest's summary as written.
+      row('edit', 'edit a loaded journal in a window'),
       row('reconcile', 'check an account against a statement, in a window'),
     ];
     for (const line of said) {

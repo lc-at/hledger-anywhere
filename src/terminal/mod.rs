@@ -57,48 +57,56 @@ pub const HLEDGER_COMMANDS: [&str; 34] = [
     "commodities",
     "descriptions",
     "diff",
-    "edit",
-    "equity",
-    "expenses",
     "files",
+    "get",
     "help",
+    "holdings",
     "import",
     "incomestatement",
-    "journal",
+    "init",
     "notes",
     "payees",
     "prices",
     "print",
-    "print-unique",
     "register",
+    "repl",
     "rewrite",
     "roi",
+    "run",
+    "setup",
     "stats",
     "tags",
-    "test",
-    "ui",
+    "transactions",
 ];
 
-const FLAGS: [&str; 32] = [
+const FLAGS: [&str; 41] = [
     "-O",
     "--account",
     "--begin",
     "--budget",
     "--change",
+    "--chart",
     "--cleared",
     "--cumulative",
     "--daily",
     "--depth",
     "--end",
+    "--examples",
+    "--export",
     "--flat",
     "--forecast",
     "--help",
     "--historical",
+    "--ignore-lots",
     "--infer-market-prices",
     "--invert",
+    "--layout",
+    "--lang",
+    "--matched",
     "--monthly",
     "--no-elide",
     "--no-total",
+    "--oneline",
     "--output-format",
     "--pending",
     "--period",
@@ -106,6 +114,7 @@ const FLAGS: [&str; 32] = [
     "--real",
     "--related",
     "--sort",
+    "--title",
     "--tree",
     "--unmarked",
     "--value",
@@ -1242,7 +1251,7 @@ mod tests {
     fn tab_extends_to_the_common_prefix_then_lists() {
         let mut e = Editor::default();
         e.insert("pr");
-        // prices / print / print-unique agree up to "pri", so Tab extends that
+        // prices / print agree up to "pri", so Tab extends that
         // far and stops.
         assert_eq!(e.complete(&everything()), Completion::Extended);
         assert_eq!(e.line(), "pri");
@@ -1252,7 +1261,7 @@ mod tests {
         match e.complete(&everything()) {
             Completion::Ambiguous(options) => {
                 assert!(options.contains(&"print".to_string()));
-                assert!(options.contains(&"print-unique".to_string()));
+                assert!(options.contains(&"prices".to_string()));
             }
             other => panic!("expected an ambiguous completion, got {other:?}"),
         }
