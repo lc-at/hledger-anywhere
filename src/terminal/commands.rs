@@ -40,9 +40,7 @@ pub enum Command<'a> {
 }
 
 /// Only four words are the app's; the rest belong to hledger, which is why the
-/// fallback case is the interesting one. `journal` collides with hledger's own
-/// `journal` command, and the app's reading wins: with no journal configured, the
-/// hledger report of that name could not run anyway.
+/// fallback case is the interesting one.
 pub fn classify(line: &str) -> Command<'_> {
     let trimmed = line.trim();
     let (head, rest) = match trimmed.split_once(char::is_whitespace) {
