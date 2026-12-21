@@ -809,17 +809,18 @@ pub fn paste(data: &str) -> Option<Paste> {
 
 /// Commands that change the journal hledger reads, refused before anything runs.
 ///
-/// hledger writes to a journal in exactly two places: `add`, which prompts for entries
-/// and can never work here because the engine gets no input, and `import`, which
-/// appends the transactions found in a file. Refusing them with a reason beats letting
-/// them report success and then discarding what they wrote.
-const WRITERS: &[&str] = &["add", "import"];
+/// hledger writes to a journal in four places: `add`, which prompts for entries
+/// and can never work here because the engine gets no input; `import`, which
+/// appends the transactions found in a file; `init`, which writes starter files;
+/// and `get`, which fetches data and prices over the network. Refusing them with
+/// a reason beats letting them report success and then discarding what they wrote.
+const WRITERS: &[&str] = &["add", "get", "import", "init"];
 
 /// Why `command` cannot run, when it is one of hledger's writers.
 ///
 /// `writable` says whether the loaded files came from an `open`ed directory and can be
 /// written back. It changes the reason, not the refusal: `add` is refused regardless
-/// (no stdin), and `import` is refused regardless (not enabled).
+/// (no stdin), `get` regardless (no network), and `import` regardless (not enabled).
 pub fn read_only_refusal(command: &str, writable: bool) -> Option<String> {
     let (head, _) = split_first_token(command);
     if !WRITERS.contains(&head.as_str()) {
@@ -833,17 +834,26 @@ pub fn read_only_refusal(command: &str, writable: bool) -> Option<String> {
             bold("edit")
         ));
     }
+    if head == "get" {
+        return Some(format!(
+            "{} fetches data over the network, and the engine in this page cannot reach it. \
+             Put the file in with {} or {} instead.",
+            bold("get"),
+            bold("upload"),
+            bold("open")
+        ));
+    }
     if writable {
         Some(format!(
             "{} is not enabled yet; {} the journal in a window instead.",
-            bold("import"),
+            bold(&head),
             bold("edit")
         ))
     } else {
         Some(format!(
             "{} writes to the journal, and this session is read-only. Reports, {} and {} all \
              work; the journal itself is never changed.",
-            bold("import"),
+            bold(&head),
             bold("-o FILE"),
             bold("download")
         ))
@@ -1758,6 +1768,24 @@ mod tests {
 
             let refusal = read_only_refusal(command, true).expect(command);
             assert!(refusal.contains("not enabled"), "{refusal}");
+        }
+
+        // `init` writes starter files, and is refused like `import`.
+        for command in ["init", "init books"] {
+            let refusal = read_only_refusal(command, false).expect(command);
+            assert!(refusal.contains("read-only"), "{refusal}");
+            let refusal = read_only_refusal(command, true).expect(command);
+            assert!(refusal.contains("not enabled"), "{refusal}");
+        }
+
+        // `get` fetches over the network, which the engine cannot do here, so the
+        // reason names the network and holds in either state.
+        for command in ["get", "get stocks"] {
+            for writable in [false, true] {
+                let refusal = read_only_refusal(command, writable).expect(command);
+                assert!(refusal.contains("network"), "{refusal}");
+                assert!(refusal.contains("upload"), "{refusal}");
+            }
         }
     }
 
