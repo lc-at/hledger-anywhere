@@ -53,13 +53,13 @@ const cut = (value, shape) => {
   return out;
 };
 
-// The one shape both prints are cut with: the fields the window reads, a posting's `ptype`,
+// The one shape both prints are cut with: the fields the window reads, a posting's `preal`,
 // its cost where hledger printed one, and the whole balance assertion among them.
 const CUT = {
   tindex: true, tdate: true, tdescription: true, tstatus: true,
   tsourcepos: [{ sourceName: true, sourceLine: true }],
   tpostings: [{
-    paccount: true, ptype: true, pstatus: true, pdate: true, ptags: true,
+    paccount: true, preal: true, pstatus: true, pdate: true, ptags: true,
     pamount: [{ ...AMOUNT, acost: whenPresent({ contents: { acommodity: true, aquantity: { decimalMantissa: true, decimalPlaces: true } } }) }],
     pbalanceassertion: true,
   }],

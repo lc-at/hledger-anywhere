@@ -224,7 +224,7 @@ export function readPrint(transactions, account, { inclusive = false, wanted = n
       // A bracketed posting: hledger keeps it out of the transaction's balance check but
       // counts it in the account's balance all the same, so it is listed and counted here
       // too, marked, because it is not a movement the statement would show.
-      virtual: posting.ptype === 'VirtualPosting' || posting.ptype === 'BalancedVirtualPosting',
+      virtual: posting.preal === 'VirtualPosting' || posting.preal === 'BalancedVirtualPosting',
       // A posting is cleared by its own mark, or by its transaction's when it says nothing
       // of its own: hledger's rule, not a choice — a journal whose transactions are marked
       // is listed in full by `register --cleared` and not at all by `--uncleared`. One that

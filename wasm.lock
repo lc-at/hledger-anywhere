@@ -35,8 +35,8 @@
 
 [hledger-wasm]
 flavor = "hledger-cli"
-hledger_version = "1.52.4"
+hledger_version = "2.0"
 ghc_version = "9.12"
-size = 13194161
-sha256 = "acd7c4e955b1191a23afc5171508cba960cf8311cf5f8fb8a9f62f50659e4178"
-url = "https://github.com/lc-at/hledger-anywhere/releases/download/wasm-v2/hledger.wasm"
+size = 18551139
+sha256 = "5451c1694619472fddbd2b223aa4e359f0838d9e61a2310ac0555bbc5aafeec8"
+url = "https://github.com/lc-at/hledger-anywhere/releases/download/wasm-v3/hledger.wasm"

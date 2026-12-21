@@ -39,7 +39,7 @@ XDG_DATA_HOME="$HASKELL_HOME/.local/share"
 export HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
 mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 
-HEDGER_VERSION="${HLEDGER_VERSION:-1.52.4}"
+HEDGER_VERSION="${HLEDGER_VERSION:-2.0}"
 GHC_FLAVOUR="${GHC_FLAVOUR:-9.12}"
 HEDGER_REPO="${HLEDGER_REPO:-https://github.com/hledgerorg/hledger.git}"
 HEDGER_TAG="hledger-$HEDGER_VERSION"
@@ -80,6 +80,12 @@ say "==> wasm32-wasi-cabal: $(command -v wasm32-wasi-cabal)"
 wasm32-wasi-ghc --version | sed 's/^/    /'
 
 # --- 2. pinned hledger source ---------------------------------------------
+# Reuse only if the clone is the pinned tag: a vendor/ left from another version
+# would quietly build the wrong engine.
+if [ -d "$SRC/.git" ] && [ "$(git -C "$SRC" describe --tags --exact-match 2>/dev/null)" != "$HEDGER_TAG" ]; then
+    say "==> vendor/hledger is $(git -C "$SRC" describe --tags 2>/dev/null || echo unknown), not $HEDGER_TAG; recloning"
+    rm -rf "$SRC"
+fi
 if [ ! -d "$SRC/.git" ]; then
     say "==> cloning hledger $HEDGER_VERSION into vendor/hledger"
     mkdir -p "$(dirname -- "$SRC")"
@@ -101,9 +107,12 @@ fi
 # clone of the upstream tag. Idempotent — once patched the pattern no longer
 # matches.
 CABAL_FILE="$SRC/hledger/hledger.cabal"
-if grep -q -- '-threaded -with-rtsopts=-T' "$CABAL_FILE"; then
+# The flag's neighbours move between hledger versions (1.52 had
+# `-threaded -with-rtsopts=-T`, 2.0 has `-threaded -rtsopts -with-rtsopts=-T`),
+# so the flag is dropped wherever it stands rather than as part of a phrase.
+if grep -q -- '-threaded' "$CABAL_FILE"; then
     say "==> dropping -threaded from the hledger executable (wasm has no threaded RTS)"
-    sed -i 's/ -threaded -with-rtsopts=-T/ -with-rtsopts=-T/' "$CABAL_FILE"
+    sed -i 's/ -threaded//' "$CABAL_FILE"
 else
     say "==> hledger.cabal already free of -threaded"
 fi

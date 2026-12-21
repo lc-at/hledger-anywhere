@@ -213,7 +213,7 @@ export function rankCandidates(transactions, { account, inclusive, amount, date,
         account: posting.paccount,
         amount: own ? readable(toMinor(quantityOf(own), styleOf(own).precision), styleOf(own)) : '',
         matches: amount != null && minor != null && Math.abs(minor) === Math.abs(amount),
-        virtual: posting.ptype === 'VirtualPosting' || posting.ptype === 'BalancedVirtualPosting',
+        virtual: posting.preal === 'VirtualPosting' || posting.preal === 'BalancedVirtualPosting',
         generated: (posting.ptags || []).some(([name]) => /generated-posting/.test(name)),
       };
     });

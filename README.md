@@ -3,12 +3,16 @@
 A terminal for [hledger](https://hledger.org) that runs entirely in your browser.
 
 **Live: <https://hledger.gru.fi>**. Nothing to install, nothing to sign up for.
-The real hledger CLI, pinned at **1.52.4** and compiled for `wasm32-wasi`, runs in a Web
+The real hledger CLI, pinned at **2.0** and compiled for `wasm32-wasi`, runs in a Web
 Worker, and everything you type goes to it unchanged. There is no server: the whole
 application is static files, and nothing you load leaves the browser.
 
+The engine is hledger 2, so its newest words work here too: `holdings` for investment
+performance, `--chart` for a chart drawn in the terminal (the `chart` plugin opens one
+in a window of its own), and `--lang` for the twelve interface languages.
+
 ```
-hledger-anywhere  hledger 1.52.4 · wasm sha256 acd7c4e955b1…
+hledger-anywhere  hledger 2.0 · wasm sha256 5451c1694619…
 A terminal for hledger, running entirely in this tab.
 Drop journal files on this window, or type:
 upload  add journal files
