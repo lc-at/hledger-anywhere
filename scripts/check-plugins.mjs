@@ -104,7 +104,9 @@ await runScenarios([
       site.answers.set(REPOSITORY, manifest('says a word', []));
       site.answers.set('/far/probe.js', PROBE);
       await tab.command(`plugins add ${REPOSITORY}`, 'Read 1 plugin from');
-      await tab.command('probe', 'has to be listed under');
+      await tab.keys('probe\r');
+      // Where the message is wrapped depends on how long this server's address is.
+      await until('the reason', async () => (await tab.rows()).map((row) => row.trim()).join(' ').includes('has to be listed under "files"'), { timeoutMs: 20000 });
       check(true, 'is told where the file has to be listed');
       site.answers.set('/new/plugins.json', JSON.stringify({ manifest: 2, plugins: [] }));
       await tab.command('plugins add /new/plugins.json', 'version 2');
