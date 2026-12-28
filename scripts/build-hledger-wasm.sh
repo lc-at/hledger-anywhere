@@ -13,7 +13,7 @@
 #
 # After a successful build, record the printed flavor, versions, size and
 # sha256 in wasm.lock; the fetch script then prefers artifacts/hledger.wasm and
-# verifies it.
+# verifies it. scripts/publish-hledger-wasm.sh shares it.
 
 set -eu
 
@@ -142,7 +142,7 @@ cp "$built" "$OUT"
 
 # --- 3b. shrink the artifact ----------------------------------------------
 # GHC's wasm output is far larger than it needs to be: Binaryen's `-Oz` takes
-# the module down about 60% (32 MB -> 13 MB) unchanged, and that size is what
+# the module down by about 60% without changing what it does, and that size is what
 # every visitor's browser downloads (or what would have to be stored if the
 # artifact were ever committed instead of fetched). Optional — binaryen is not
 # guaranteed to be present; without it the build still produces a correct, just
@@ -200,5 +200,5 @@ say "    hledger_version = \"$HEDGER_VERSION\""
 say "    ghc_version     = \"$GHC_FLAVOUR\""
 say "    size            = $size"
 say "    sha256          = \"$sha\""
-say "    url             = \"\"   # or a release asset URL to share this build"
+say "    url             = \"\"   # scripts/publish-hledger-wasm.sh prints one to share this build"
 say ""

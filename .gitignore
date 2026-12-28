@@ -20,8 +20,8 @@
 /artifacts
 
 # Fetched hledger WASM binary (see wasm.lock + scripts/fetch-hledger-wasm.sh).
-# Published as a release asset rather than committed: it is 13 MB and changes once
-# per hledger version, and a tag push publishes it from CI.
+# Published as a release asset rather than committed: it is large and changes once
+# per hledger version.
 assets/wasm/*.wasm
 !assets/wasm/.gitkeep
 

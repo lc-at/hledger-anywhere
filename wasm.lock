@@ -12,20 +12,18 @@
 # $LEDGER_FILE rather than -f. An earlier build also carried an interim npm
 # artifact with a different dialect; the terminal needs neither, and it is gone.
 #
-# The artifact is NOT committed: it is 13 MB and changes once per hledger version,
+# The artifact is NOT committed: it is large and changes once per hledger version,
 # so it is published as a release asset and fetched at build time by
 # scripts/fetch-hledger-wasm.sh. `sha256` is enforced whichever way the file
 # arrives, so a wrong, stale or tampered upload is rejected rather than run.
 #
-# Publishing a new engine (which needs the GitHub API, hence CI rather than a
-# developer machine, see .github/workflows/publish-engine.yml):
+# Publishing a new engine:
 #
 #   sh scripts/build-hledger-wasm.sh     # writes artifacts/hledger.wasm and
 #                                        # prints its size and SHA-256
 #   # set `size` and `sha256` below to those printed values
-#   git tag wasm-v3 && git push origin wasm-v3
-#   # CI attaches artifacts/... to that tag's release. Then set `url` to the
-#   # asset URL it prints.
+#   sh scripts/publish-hledger-wasm.sh wasm-v4
+#   # set `url` to the asset URL it prints
 #
 # Locally, artifacts/hledger.wasm takes precedence, so changing a build input is
 # enough to change the engine without publishing anything.
