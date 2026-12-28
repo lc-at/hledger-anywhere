@@ -117,7 +117,7 @@ impl HledgerRequest {
 }
 
 /// Optional, a run compiles on demand, but doing it up front means the first
-/// command is not the thing that waits for the whole 13 MB download.
+/// command is not the thing that waits for the whole download.
 #[cfg(target_arch = "wasm32")]
 pub async fn init() -> Result<(), EngineError> {
     bridge::init().await
@@ -145,9 +145,8 @@ pub async fn run(request: HledgerRequest) -> Result<HledgerOutput, EngineError> 
 }
 
 /// The engine runs one synchronous `_start()` in its worker and cannot be asked
-/// to stop, so this throws the worker away. Whoever calls it must configure the
-/// engine again afterwards: a new worker knows nothing about the journal or the
-/// terminal size.
+/// to stop, so this throws the worker away, with whatever was queued behind it. The
+/// next worker is given the last configuration.
 #[cfg(target_arch = "wasm32")]
 pub async fn cancel() -> Result<(), EngineError> {
     bridge::cancel().await

@@ -190,12 +190,11 @@ pub async fn reread(known: &FileRef) -> Reread {
     if upload::admit_size(file.size()).is_some() {
         return Reread::Missing;
     }
-    let contents = upload::read_text(&file).await;
-    if upload::admit_text(&contents).is_some() {
+    let Ok(contents) = upload::read_text(&file).await else {
         return Reread::Missing;
-    }
+    };
     Reread::Changed {
-        contents: contents.expect("admitted"),
+        contents,
         file: FileRef {
             handle: known.handle.clone(),
             size: on_disk.size,
@@ -284,6 +283,7 @@ async fn walk(
             };
 
             match handle.kind() {
+                FileSystemHandleKind::Directory if name.starts_with('.') => {}
                 FileSystemHandleKind::Directory if depth < MAX_DEPTH => {
                     let sub: FileSystemDirectoryHandle =
                         handle.unchecked_ref::<FileSystemDirectoryHandle>().clone();
@@ -344,18 +344,17 @@ async fn admit_one(
         });
     }
 
-    let contents = upload::read_text(&file).await;
-    if let Some(reason) = upload::admit_text(&contents) {
-        picked.skipped.push((path.to_string(), reason));
-        return Ok(());
-    }
+    let contents = match upload::read_text(&file).await {
+        Ok(contents) => contents,
+        Err(reason) => {
+            picked.skipped.push((path.to_string(), reason));
+            return Ok(());
+        }
+    };
 
     picked
         .files
-        .push(crate::hledger::JournalFile::new(
-            path,
-            contents.expect("admitted"),
-        ));
+        .push(crate::hledger::JournalFile::new(path, contents));
     files.insert(
         path.to_string(),
         FileRef {

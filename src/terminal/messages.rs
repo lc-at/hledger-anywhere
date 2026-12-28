@@ -143,15 +143,16 @@ pub fn plugin_installed(url: &str, registered: &[String], refused: &[String]) ->
     text
 }
 
-pub fn plugin_removed(url: &str, count_: usize) -> String {
-    if count_ == 0 {
-        format!("Nothing was installed from {}.\r\n", bold(url))
-    } else {
-        format!(
+/// `plugins` is how many came from it, or `None` for a repository nobody added.
+pub fn plugin_removed(url: &str, plugins: Option<usize>) -> String {
+    match plugins {
+        None => format!("Nothing was installed from {}.\r\n", bold(url)),
+        Some(0) => format!("Forgot {}.\r\n", bold(url)),
+        Some(plugins) => format!(
             "Forgot {} that came from {}.\r\n",
-            count(count_, "plugin", "plugins"),
+            count(plugins, "plugin", "plugins"),
             bold(url)
-        )
+        ),
     }
 }
 

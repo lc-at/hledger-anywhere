@@ -42,8 +42,9 @@
 //   Theme          themeAndFont                History     finderAndHistory, clearTheHistory
 //   Hledger        every report step, from loadTheDemoJournal on
 //
-// Inherent, for one reason now. Person-bound — no headless run can drive them: `open`'s
-// File System Access picker and `reopen`'s happy path need a real grant from a person.
+// `open`'s File System Access path is scripts/check-open-folder.mjs, which answers the
+// picker with a folder of the browser's own. `reopen`'s happy path is person-bound: that
+// folder is always granted, so nothing headless ever has to ask for it back.
 // What this map used to call "not driven, though a headless run could" has a step now:
 // cancelARunningCommand drives Ctrl+C both ways it can arrive — the busy branch of
 // app.rs `on_input` against a command slow enough to lose the race to the key (the `^C`
@@ -118,7 +119,7 @@ const TYPES = {
 };
 
 /** Serve dist/ on an ephemeral port, the files exactly as they are on disk. */
-async function serve(dir) {
+export async function serve(dir) {
   const server = createServer((request, response) => {
     let path;
     try {
@@ -407,7 +408,7 @@ async function openFixtures(dir) {
  * screenreader mode is on; a build may have either, so the one that is there is read, and
  * the run says which it was.
  */
-const READ_TERMINAL = `(() => {
+export const READ_TERMINAL = `(() => {
   const rows = (selector) => [...document.querySelectorAll(selector)].map((node) => node.textContent).join('\\n');
   const rendered = '.xterm-rows > div';
   const spoken = '.xterm-accessibility-tree > div';
@@ -417,7 +418,7 @@ const READ_TERMINAL = `(() => {
 })()`;
 
 /** One tab: the terminal read back as text, and the input events a person would make. */
-class Tab extends BaseTab {
+export class Tab extends BaseTab {
   constructor(cdp, sessionId, options) {
     super(cdp, sessionId, options);
     this.via = null;
@@ -1381,7 +1382,7 @@ async function mountTheUpload({ tab, launched, fixtures }) {
   // why the other three are skipped. The upload replaces what was loaded, which is what
   // the README promises.
 
-  await run('upload mounts one file and says why it skips three', async () => {
+  await run('upload mounts two files and says why it skips two', async () => {
     const paths = await uploadFixtures(fixtures);
 
     // A file picker is a modal dialog, so headless cannot show one and wait for
@@ -1436,7 +1437,7 @@ async function mountTheUpload({ tab, launched, fixtures }) {
     // itself is what this wait answers: the input still being in the page means
     // the promise never settled, and dispatching the event then is the event the
     // browser would have sent with files of its own.
-    const arrived = `(${READ_TERMINAL}).text.includes('Uploaded 1 file.')`;
+    const arrived = `(${READ_TERMINAL}).text.includes('Uploaded 2 files.')`;
     try {
       await tab.until(arrived, 'the uploaded files to arrive', 15000);
     } catch {
@@ -1450,15 +1451,15 @@ async function mountTheUpload({ tab, launched, fixtures }) {
 
     // Every line is `files_arrived` (src/terminal/messages.rs) as it renders:
     // `source` and the count from `count`, one row per loaded file, one row per
-    // skip carrying the reason upload.rs itself formats — `admit_size`'s
-    // "empty file", `admit_text`'s NUL verdict, and the per-file limit to one
-    // decimal place — and the sentence naming the file `choose_main` picked.
+    // skip carrying the reason — `journal::decode`'s NUL verdict and `admit_size`'s
+    // per-file limit to one decimal place — and the sentence naming the file
+    // `choose_main` picked. The empty file is loaded: an `include` may name it.
     const text = await tab.read();
     const lines = text.split('\n').map((line) => line.trim());
     const said = [
-      'Uploaded 1 file.',
+      'Uploaded 2 files.',
       'round17.journal',
-      'skipped empty.journal: empty file',
+      'empty.journal',
       'skipped binary.journal: looks like a binary file',
       'skipped huge.journal: 5.0 MB is over the per-file limit',
     ];
@@ -1865,11 +1866,11 @@ async function runTheProbePlugin({ tab }) {
     );
 
     // `host.files` (src/app.rs `host_files`): with no folder open every loaded file is
-    // read-only, and the list holds the journal the upload mounted — no folder, no
+    // read-only, and the list holds the two files the upload mounted — no folder, no
     // writable entry, and nothing else is loaded at this point in the run.
     await tab.until(
-      `(${READ_TERMINAL}).text.split('\\n').some((line) => line.trim() === 'round25probe: files round17.journal read-only')`,
-      'host.files to list the loaded journal read-only',
+      `(${READ_TERMINAL}).text.split('\\n').some((line) => line.trim() === 'round25probe: files empty.journal read-only, round17.journal read-only')`,
+      'host.files to list the loaded files read-only',
     );
 
     // `host.read` (src/app.rs `host_read`) answers with the text itself, synchronously:
@@ -2271,8 +2272,9 @@ async function openAFolderReadOnly({ tab, launched, fixtures }) {
 
     // The same settle as the upload step: whether the files went in with the browser's
     // own `change` or the one dispatched above, the input still being on the page says
-    // the selection has not been read yet.
-    const arrived = `(${READ_TERMINAL}).text.includes('Uploaded 2 files.')`;
+    // the selection has not been read yet. Waited for by the subfolder's file: the upload
+    // step has already put `Uploaded 2 files.` on screen.
+    const arrived = `(${READ_TERMINAL}).text.includes('prices/x.journal')`;
     try {
       await tab.until(arrived, 'the opened files to arrive', 15000);
     } catch {
@@ -2501,8 +2503,7 @@ async function cancelARunningCommand({ tab, launched, fixtures }) {
     if (handed !== 'the intercepted file chooser') console.log(`note the file was handed over by ${handed}`);
 
     // Every line `files_arrived` (src/terminal/messages.rs) writes for this mount,
-    // with the upload step's own message counted rather than matched: it is on screen
-    // once from there, and twice only when this upload arrived as well.
+    // the count on it included: the upload step's own message says two files.
     const text = await tab.read();
     const lines = text.split('\n').map((line) => line.trim());
     const said = [
@@ -2514,8 +2515,8 @@ async function cancelARunningCommand({ tab, launched, fixtures }) {
       if (!lines.includes(line)) throw new Error(`${JSON.stringify(line)} is not a line on screen`);
     }
     const uploads = occurrences(text, 'Uploaded 1 file.');
-    if (uploads !== 2) {
-      throw new Error(`${uploads} copies of 'Uploaded 1 file.' on screen: one from the upload step, one from this one`);
+    if (uploads !== 1) {
+      throw new Error(`${uploads} copies of 'Uploaded 1 file.' on screen: one is this step's, and the upload step's says 2 files`);
     }
   });
 

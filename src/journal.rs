@@ -61,7 +61,7 @@ fn names_file(target: &str, file: &str) -> bool {
 ///
 /// In order: the file that includes the most other uploaded files (a multi-file
 /// setup's root is the one that pulls the rest in); a conventional name; the only
-/// journal-shaped file; the shallowest of several. `None` means nothing uploaded
+/// journal-shaped file; the shallowest of several with anything in it. `None` means nothing uploaded
 /// looks like a journal at all, which the caller reports rather than guessing.
 pub fn choose_main(files: &[JournalFile]) -> Option<String> {
     let mut journals: Vec<&JournalFile> = files
@@ -106,7 +106,35 @@ pub fn choose_main(files: &[JournalFile]) -> Option<String> {
         }
     }
 
-    Some(journals[0].path.clone())
+    // An empty file is loaded so that an `include` of it works, not to be read itself.
+    let written = journals.iter().find(|file| !file.contents.trim().is_empty());
+    Some(written.unwrap_or(&journals[0]).path.clone())
+}
+
+/// A file's bytes as text, or why it cannot be mounted.
+///
+/// Strict, because a mounted file may be saved back: a lossy reading would be written over
+/// bytes nobody asked to change. A byte order mark is dropped, as a browser's own decoder
+/// does, since hledger would read it as part of the first line.
+pub fn decode(bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.contains(&0) {
+        return Err("looks like a binary file".to_string());
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "not UTF-8 text, so convert it to UTF-8 first".to_string())?;
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
+}
+
+/// Whether a path goes through a directory whose name starts with a dot.
+///
+/// Those belong to tools rather than to the books, and `.git` alone can be past every limit
+/// on what is mounted. A dotfile is not one: `.hledger.journal` is a journal.
+pub fn in_hidden_directory(path: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(directories, _)| directories.split('/').any(|name| name.starts_with('.')))
 }
 
 /// Drop the picked directory's own name from every path.
@@ -149,9 +177,36 @@ mod tests {
     }
 
     #[test]
+    fn only_text_that_can_be_written_back_unchanged_is_mounted() {
+        assert_eq!(decode("Café ☕\n".into()).as_deref(), Ok("Café ☕\n"));
+        assert_eq!(decode(b"\xef\xbb\xbf2026-01-01 x".to_vec()).as_deref(), Ok("2026-01-01 x"));
+        // `Café` as Latin-1 writes it.
+        let refused = decode(b"Caf\xe9".to_vec()).expect_err("not UTF-8");
+        assert!(refused.contains("UTF-8"), "{refused}");
+        // NUL is valid UTF-8, so it needs a refusal of its own.
+        assert_eq!(decode(b"not\0journal".to_vec()), Err("looks like a binary file".to_string()));
+    }
+
+    #[test]
+    fn a_tools_directory_is_not_part_of_the_books() {
+        assert!(in_hidden_directory(".git/config"));
+        assert!(in_hidden_directory("2024/.cache/old.journal"));
+        assert!(!in_hidden_directory(".hledger.journal"));
+        assert!(!in_hidden_directory("2024/.hledger.journal"));
+    }
+
+    #[test]
     fn a_single_journal_needs_no_guessing() {
         let files = [file("books.journal", ""), file("notes.txt", "x")];
         assert_eq!(choose_main(&files).as_deref(), Some("books.journal"));
+    }
+
+    #[test]
+    fn an_empty_journal_is_the_last_one_to_guess() {
+        let files = [file("2027.journal", "\n"), file("round.journal", "2026-01-01 x\n")];
+        assert_eq!(choose_main(&files).as_deref(), Some("round.journal"));
+        let empty = [file("a.journal", ""), file("b.journal", "")];
+        assert_eq!(choose_main(&empty).as_deref(), Some("a.journal"));
     }
 
     #[test]

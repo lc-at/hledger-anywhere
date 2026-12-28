@@ -65,6 +65,9 @@ const META_KEY_PATH: &str = "key";
 pub struct Session {
     /// Uploaded path of the journal, if one was chosen.
     pub main_journal: Option<String>,
+    /// Whether these files came from somewhere other than the remembered folder. Said this
+    /// way round so a record written before the field reads as it always did.
+    pub outside_folder: bool,
 }
 
 /// Serialisable mirror of [`JournalFile`].
@@ -294,6 +297,7 @@ mod tests {
     fn a_session_round_trips_and_tolerates_the_stores_key_field() {
         let session = Session {
             main_journal: Some("books/hledger.journal".to_string()),
+            outside_folder: true,
         };
         let json = to_json(&session).expect("must serialise");
         assert_eq!(
@@ -307,6 +311,7 @@ mod tests {
         );
         let decoded: Session = serde_json::from_str(&stored).expect("must ignore the key");
         assert_eq!(decoded.main_journal.as_deref(), Some("a.journal"));
+        assert!(!decoded.outside_folder);
     }
 
     #[test]

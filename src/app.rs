@@ -1,7 +1,7 @@
 //! The terminal application (wasm-only).
 //!
 //! One screen, one input line, one engine. Everything the user types is either
-//! one of four words the app owns or a command line for hledger, and the only
+//! one of the words the app owns or a command line for hledger, and the only
 //! state is what is on disk in the browser cache and what is being typed.
 //!
 //! Two structural notes, because both are load-bearing:
@@ -28,12 +28,13 @@ use crate::dispatch::{self, Effect};
 use crate::hledger::{self, EngineError, HledgerOutput, HledgerRequest, JournalFile};
 use crate::fs_access::{self, Opened, Reread};
 use crate::journal;
+use crate::loaded::Loaded;
 use crate::plugins::refresh::{self, Outcome, Report, Stat};
 use crate::plugins::{self, Registry};
 use crate::settings::{Alias, Settings};
 use crate::theme::Theme;
 use crate::store::{Session, Store};
-use crate::terminal::{self, Completion, Editor};
+use crate::terminal::{self, cells, Completion, Editor, Input, PromptLine};
 use crate::terminal::view::Screen;
 use crate::upload::{self, Picked};
 
@@ -214,10 +215,9 @@ fn terminal_element() -> Option<HtmlElement> {
 struct App {
     screen: Rc<Screen>,
     editor: RefCell<Editor>,
-    /// The uploaded files, mounted under `/data` for every run.
-    files: RefCell<Vec<JournalFile>>,
-    /// The uploaded path of the journal hledger reads, if one is chosen.
-    main: RefCell<Option<String>>,
+    /// The prompt as it is on the screen, which decides how the next thing is drawn.
+    prompt_line: RefCell<PromptLine>,
+    loaded: RefCell<Loaded<Opened>>,
     store: RefCell<Option<Rc<Store>>>,
     /// True while the engine is running: it cannot be interrupted, and it cannot
     /// run twice at once.
@@ -226,27 +226,24 @@ struct App {
     registry: RefCell<Registry>,
     /// The API handed to each plugin, kept because a plugin may hold on to it.
     hosts: RefCell<BTreeMap<String, JsValue>>,
-    engine_warming: Cell<bool>,
     engine_ready: Cell<bool>,
+    /// True until the plugins are installed. A word a plugin answers to is not known before.
+    plugins_loading: Cell<bool>,
+    /// A command entered before then, which may be one of those words.
+    held: RefCell<Option<String>>,
     /// Input typed while busy, replayed when the engine is free.
-    pending: RefCell<String>,
+    input: RefCell<Input>,
     /// The last search term, so `n` and `N` have something to repeat, and where it
     /// last matched, so they move on from there rather than sticking.
     last_search: RefCell<Option<String>>,
     last_hit: RefCell<Option<(usize, usize)>>,
     /// Files commands have written this session, for `download`.
     written: RefCell<Vec<JournalFile>>,
-    /// The opened directory, its handles and their stats, when the loaded files
-    /// came from `open` and can be written back.
-    writable: RefCell<Option<Opened>>,
-    /// A directory remembered from an earlier visit whose write access the browser
-    /// has not re-granted yet. `reopen` turns it back into a `writable`.
+    /// A folder `open` was given that is not what is loaded: something else was loaded
+    /// since, or the browser has not granted access again after a reload.
     remembered: RefCell<Option<FileSystemDirectoryHandle>>,
-    /// Account names for completion: fetched once per journal, on the first Tab,
-    /// because on a large journal that fetch is a whole engine run.
-    accounts: RefCell<Option<Vec<String>>>,
-    /// True while those names are on their way, so asking twice does not run hledger
-    /// twice.
+    /// True while the account names are on their way, so asking twice does not run
+    /// hledger twice.
     accounts_loading: Cell<bool>,
     /// Why they could not be read, kept until the next Tab rather than printed at
     /// someone mid-sentence.
@@ -256,7 +253,8 @@ struct App {
     /// rather than the `/foo` you just typed or the count line that followed it.
     chatter: RefCell<Vec<String>>,
     /// The Ctrl+R finder, while it is open.
-    finder: RefCell<Option<Finder>>,    /// The terminal font size, in pixels, kept between visits.
+    finder: RefCell<Option<Finder>>,
+    /// The terminal font size, in pixels, kept between visits.
     font: Cell<u32>,
     screen_reader: Cell<bool>,
     /// Command aliases, in the order they were defined.
@@ -275,21 +273,21 @@ impl App {
         App {
             screen,
             editor: RefCell::new(Editor::with_history(load_history())),
-            files: RefCell::new(Vec::new()),
-            main: RefCell::new(None),
+            prompt_line: RefCell::new(PromptLine::default()),
+            loaded: RefCell::new(Loaded::default()),
             store: RefCell::new(None),
-            busy: Cell::new(false),
+            // Until the greeting is written, which `boot` does once the cache has answered.
+            busy: Cell::new(true),
             registry: RefCell::new(Registry::default()),
             hosts: RefCell::new(BTreeMap::new()),
-            engine_warming: Cell::new(false),
             engine_ready: Cell::new(false),
-            pending: RefCell::new(String::new()),
+            plugins_loading: Cell::new(true),
+            held: RefCell::new(None),
+            input: RefCell::new(Input::default()),
             last_search: RefCell::new(None),
             last_hit: RefCell::new(None),
             written: RefCell::new(Vec::new()),
-            writable: RefCell::new(None),
             remembered: RefCell::new(None),
-            accounts: RefCell::new(None),
             accounts_loading: Cell::new(false),
             accounts_error: RefCell::new(None),
             chatter: RefCell::new(Vec::new()),
@@ -313,12 +311,40 @@ impl App {
             self.draw_finder();
             return;
         }
-        let editor = self.editor.borrow();
-        self.screen.write(&terminal::prompt_redraw(
-            &self.prompt_text(),
-            &editor.line(),
-            editor.cursor(),
-        ));
+        let drawn = {
+            let editor = self.editor.borrow();
+            self.prompt_line.borrow_mut().draw(
+                &self.prompt_text(),
+                &editor.line(),
+                editor.cursor(),
+                self.columns(),
+            )
+        };
+        self.screen.write(&drawn);
+    }
+
+    /// Take the prompt off the screen, so something can be printed where it was. False when
+    /// there was none.
+    fn lift_prompt(&self) -> bool {
+        let drawn = self.prompt_line.borrow().is_drawn();
+        let cleared = self.prompt_line.borrow_mut().clear();
+        if drawn {
+            self.screen.write(&cleared);
+        }
+        drawn
+    }
+
+    /// Leave the prompt line as it is and go on under it.
+    fn leave_prompt(&self) {
+        let left = self.prompt_line.borrow_mut().leave();
+        self.screen.write(&left);
+    }
+
+    /// Draw the prompt again if it is on the screen, for a new width or new colours.
+    fn redraw_prompt(&self) {
+        if self.prompt_line.borrow().is_drawn() {
+            self.prompt();
+        }
     }
 
     /// Print text above the prompt line, then put the prompt back.
@@ -329,7 +355,7 @@ impl App {
     fn announce(&self, text: &str) {
         let text = self.wrapped(text);
         self.remember_chatter(&text);
-        self.screen.write("\r\u{1b}[K");
+        self.lift_prompt();
         self.screen.write(&terminal::to_terminal_text(&text));
         if !text.ends_with('\n') {
             self.screen.write("\r\n");
@@ -353,7 +379,7 @@ impl App {
     /// the two can never disagree, a mismatch there would leave the echo
     /// searchable and the match count would climb.
     fn prompt_text(&self) -> String {
-        terminal::prompt_for(self.main.borrow().as_deref())
+        terminal::prompt_for(self.loaded.borrow().main())
     }
 
     /// Keep the font-size keys. xterm sends nothing for Ctrl+=, Ctrl+- or Ctrl+0,
@@ -421,24 +447,7 @@ impl App {
             return Vec::new();
         }
 
-        let mut sizes = Vec::new();
-        {
-            let mut files = self.files.borrow_mut();
-            for file in incoming {
-                let replaced = files.iter().any(|known| known.path == file.path);
-                sizes.push((file.path.clone(), file.contents.len(), replaced));
-                files.retain(|known| known.path != file.path);
-                files.push(file.clone());
-            }
-            files.sort_by(|left, right| left.path.cmp(&right.path));
-        }
-
-        // A journal that arrived this way is a journal like any other.
-        if self.main.borrow().is_none() {
-            *self.main.borrow_mut() = journal::choose_main(&self.files.borrow());
-        }
-        // The account names were read from the journal just replaced.
-        *self.accounts.borrow_mut() = None;
+        let sizes = self.loaded.borrow_mut().absorb(incoming);
 
         // Kept for `download`, which may be typed long after the run; a later run
         // that writes the same path replaces it.
@@ -485,6 +494,7 @@ impl App {
         self.font.set(size);
         save_font(size);
         self.screen.set_font_size(size);
+        self.redraw_prompt();
         // The size is part of what hledger is told, so a resize means the next
         // command formats to the new width.
         self.configure();
@@ -526,8 +536,10 @@ impl App {
         }
     }
 
+    /// Printed above the prompt when there is one: a plugin's window can speak at any time.
     fn block(&self, text: &str, style: Option<&str>) {
         let text = terminal::to_terminal_text(&self.wrapped(text));
+        let prompted = self.lift_prompt();
         if let Some(style) = style {
             self.screen.write(style);
         }
@@ -537,6 +549,9 @@ impl App {
         }
         if style.is_some() {
             self.screen.write(terminal::RESET);
+        }
+        if prompted {
+            self.prompt();
         }
     }
 
@@ -552,6 +567,7 @@ impl App {
         let closure = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
             screen.fit();
             if let Some(app) = app.upgrade() {
+                app.redraw_prompt();
                 app.configure();
             }
         });
@@ -565,56 +581,40 @@ impl App {
     // -- input --------------------------------------------------------------
 
     fn on_input(self: &Rc<App>, data: &str) {
-        if self.busy.get() {
-            // Ctrl+C is the one thing that must never be queued: it is what stops
-            // the command that is running. Everything else typed while busy is kept
-            // and replayed, because there is no way to cancel a command that has
-            // not started and dropping it would lose what someone typed.
-            if data.contains('\u{3}') {
-                self.screen.write("^C\r\n");
-                self.pending.borrow_mut().clear();
+        // Ctrl+C is the one thing that must never be queued: it is what stops the command
+        // that is running. Everything else typed while busy is kept and replayed, because
+        // dropping it would lose what someone typed.
+        if self.busy.get() && data.contains('\u{3}') {
+            self.screen.write("^C\r\n");
+            self.input.borrow_mut().clear();
+            if self.held.borrow_mut().take().is_some() {
+                self.settle();
+            } else {
                 self.cancel();
-                return;
             }
-            // Nothing typed is lost, and a queued Enter runs when the engine frees
-            // up. The engine is synchronous inside its worker, so there is no way
-            // to cancel what is already running.
-            self.pending.borrow_mut().push_str(data);
             return;
         }
-        self.handle(data);
+        self.input.borrow_mut().push(data);
+        self.handle_waiting();
+    }
+
+    /// Handle what was typed, up to a command that has to finish first.
+    fn handle_waiting(self: &Rc<App>) {
+        while !self.busy.get() {
+            // While the Ctrl+R finder is open a pasted line is something to search for, never
+            // something to run.
+            let whole = self.finder.borrow().is_some();
+            let Some(data) = self.input.borrow_mut().next(whole) else {
+                return;
+            };
+            self.handle(&data);
+        }
     }
 
     fn handle(self: &Rc<App>, data: &str) {
-        // While the Ctrl+R finder is open, keys belong to it, a paste included: a pasted
-        // line is something to search for, never something to run.
         if self.finder.borrow().is_some() {
             self.finder_input(data);
             return;
-        }
-
-        // A paste is several lines in one event, and a line editor holds one. Each
-        // complete line is typed and entered in turn, exactly as if the user had
-        // typed them, so a pasted journal entry works and a pasted command runs.
-        if let Some(pasted) = terminal::paste(data) {
-            self.warm_engine();
-            for line in &pasted.lines {
-                self.editor.borrow_mut().set_line(line);
-                self.handle("\r");
-            }
-            self.editor.borrow_mut().set_line(&pasted.rest);
-            self.prompt();
-            return;
-        }
-
-        // Typing is the signal to fetch the engine: a printable character, or a
-        // key that means "do something with this line". Arrows and Escape are
-        // someone still deciding.
-        let typing = matches!(data, "\r" | "\t")
-            || (data.chars().next().is_some_and(|c| !c.is_control())
-                && !data.starts_with('\u{1b}'));
-        if typing {
-            self.warm_engine();
         }
 
         // A completion menu lasts until something else happens: Tab and Shift+Tab
@@ -732,7 +732,11 @@ impl App {
             }
             // Ctrl+C clears the line, as in a shell. It cannot stop the engine.
             "\u{3}" => {
-                self.screen.write("^C\r\n");
+                // After the line rather than over it, wherever in it the cursor was.
+                self.editor.borrow_mut().end();
+                self.prompt();
+                self.screen.write("^C");
+                self.leave_prompt();
                 self.editor.borrow_mut().clear_line();
                 self.prompt();
             }
@@ -743,12 +747,10 @@ impl App {
                 self.prompt();
             }
             "\u{c}" => {
+                self.lift_prompt();
                 self.screen.clear();
                 self.prompt();
             }
-            // Anything else is typing, including a paste. Control characters
-            // inside a chunk are dropped by the editor, so a pasted multi-line
-            // command becomes one line rather than running several.
             typed => {
                 self.editor.borrow_mut().insert(typed);
                 self.prompt();
@@ -800,7 +802,7 @@ impl App {
                     .and_then(|word| registry.find(word))
                     .map(|plugin| (plugin.name.clone(), plugin.completes.clone())),
                 paths: self.paths(),
-                accounts: self.accounts.borrow().clone().unwrap_or_default(),
+                accounts: self.loaded.borrow().accounts().unwrap_or_default().to_vec(),
                 aliases: self.aliases.borrow().iter().map(|(name, _)| name.clone()).collect(),
             }
         };
@@ -825,7 +827,7 @@ impl App {
     /// through a menu afterwards changes the line only. An empty heading is allowed,
     /// for the menu case, where the line itself shows what was chosen.
     fn show_options(&self, options: &[String], heading: &str) {
-        self.screen.write("\r\u{1b}[K");
+        self.lift_prompt();
         let (columns, _) = self.screen.size();
         let mut lines: Vec<String> = Vec::new();
         if !heading.is_empty() {
@@ -839,7 +841,7 @@ impl App {
     }
 
     fn paths(&self) -> Vec<String> {
-        self.files.borrow().iter().map(|file| file.path.clone()).collect()
+        self.loaded.borrow().paths()
     }
 
     fn submit(self: &Rc<App>) {
@@ -850,7 +852,7 @@ impl App {
             // often given: it prints a fresh prompt line, as a shell does.
             // Redrawing in place would be invisible, the prompt is already there,
             // so pressing Enter appeared to do nothing.
-            self.screen.write("\r\n");
+            self.leave_prompt();
             self.prompt();
             return;
         };
@@ -865,8 +867,17 @@ impl App {
         // The command is already on screen: the prompt redraw printed what was
         // typed, character by character. A shell does not echo it again, and
         // echoing it here showed every command twice.
-        self.screen.write("\r\n");
+        self.leave_prompt();
+        self.run_line(line);
+    }
 
+    fn run_line(self: &Rc<App>, line: String) {
+        let (head, _) = terminal::split_first_token(&line);
+        if self.plugins_loading.get() && !terminal::COMMANDS.contains(&head.as_str()) {
+            self.busy.set(true);
+            *self.held.borrow_mut() = Some(line);
+            return;
+        }
         for effect in self.decide(&line) {
             self.apply(effect);
         }
@@ -883,16 +894,15 @@ impl App {
         let editor = self.editor.borrow();
         let aliases = self.aliases.borrow();
         let registry = self.registry.borrow();
-        let files = self.files.borrow();
+        let loaded = self.loaded.borrow();
         let written = self.written.borrow();
-        let main = self.main.borrow();
         let view = dispatch::View {
             aliases: &aliases,
             history: editor.history(),
             columns: self.columns(),
-            writable: self.writable.borrow().is_some(),
-            files: &files,
-            main: main.as_deref(),
+            writable: loaded.folder().is_some(),
+            files: loaded.files(),
+            main: loaded.main(),
             written: &written,
             font: self.font.get(),
             screen_reader: self.screen_reader.get(),
@@ -944,10 +954,27 @@ impl App {
 
     // -- commands -----------------------------------------------------------
 
-    /// Files arrive three ways, picked, dropped, read from an account, and this
-    /// is the one place that mounts them, so the states it sets (files, main
-    /// journal, cache, engine configuration) cannot drift between them.
+    /// Load these files in place of what was loaded, and hand them to the engine.
+    ///
+    /// A folder they replace stays on offer: `reopen` goes back to it.
+    fn replace_loaded(
+        self: &Rc<App>,
+        files: Vec<JournalFile>,
+        main: Option<String>,
+        folder: Option<Opened>,
+    ) {
+        let opened = folder.is_some();
+        let previous = self.loaded.borrow_mut().replace(files, main, folder);
+        if opened {
+            *self.remembered.borrow_mut() = None;
+        } else if let Some(previous) = previous {
+            *self.remembered.borrow_mut() = Some(previous.root);
+        }
+        self.configure();
+    }
+
     fn accept_files(self: &Rc<App>, picked: Picked, source: &str) {
+        let main = journal::choose_main(&picked.files);
         let text = terminal::files_arrived(
             source,
             &picked
@@ -956,21 +983,13 @@ impl App {
                 .map(|file| file.path.clone())
                 .collect::<Vec<_>>(),
             &picked.skipped,
-            journal::choose_main(&picked.files).as_deref(),
+            main.as_deref(),
         );
         // What is loaded is what was chosen: a second load replaces the first
         // rather than accumulating, so `journal` and `?` can describe the state in
         // one sentence.
-        *self.files.borrow_mut() = picked.files;
-        *self.main.borrow_mut() = journal::choose_main(&self.files.borrow());
-        // Whatever this load replaced was not from `open`: the handles, if any,
-        // no longer match the loaded files, so the session is read-only again.
-        *self.writable.borrow_mut() = None;
-        // Different journal, different accounts.
-        *self.accounts.borrow_mut() = None;
-
+        self.replace_loaded(picked.files, main, None);
         self.remember();
-        self.configure();
         self.announce(&text);
     }
 
@@ -1094,12 +1113,7 @@ impl App {
         let writable = opened.writable;
         let root = opened.root.clone();
 
-        *self.files.borrow_mut() = opened.picked.files.clone();
-        *self.main.borrow_mut() = main;
-        *self.accounts.borrow_mut() = None;
-        *self.writable.borrow_mut() = Some(opened);
-        // It is granted and loaded now, so it is no longer only remembered.
-        *self.remembered.borrow_mut() = None;
+        self.replace_loaded(opened.picked.files.clone(), main, Some(opened));
 
         // Remember the grant, so a returning visit can write without re-picking.
         if let Some(store) = self.store.borrow().as_ref().cloned() {
@@ -1109,35 +1123,28 @@ impl App {
         }
 
         self.remember();
-        self.configure();
-        self.announce(&text);
-        if writable {
-            self.say(&format!(
+        let access = if writable {
+            format!(
                 "This folder is editable: {} a file in a window, and saving writes it back.",
                 terminal::bold("edit")
-            ));
+            )
         } else {
-            self.say("Opened read-only: this browser will not let the app write back.");
-        }
+            "Opened read-only: this browser will not let the app write back.".to_string()
+        };
+        self.announce(&format!("{}\r\n{access}", text.trim_end()));
     }
 
     fn set_journal(self: &Rc<App>, path: &str) {
-        let files = self.files.borrow();
-        let Some(file) = files.iter().find(|file| file.path == path) else {
-            drop(files);
-            let text = terminal::file_list(&self.paths(), self.main.borrow().as_deref());
+        if !self.loaded.borrow_mut().read_from(path) {
+            let text = terminal::file_list(&self.paths(), self.loaded.borrow().main());
             self.announce(&format!("No loaded file is called {}.\n{text}", terminal::bold(path)));
             return;
-        };
-        let path = file.path.clone();
-        drop(files);
-
-        *self.main.borrow_mut() = Some(path.clone());
+        }
         self.remember();
         self.configure();
         self.announce(&format!(
             "Now reading {}. Type {} for a report.",
-            terminal::bold(&path),
+            terminal::bold(path),
             terminal::bold("balance")
         ));
     }
@@ -1151,7 +1158,7 @@ impl App {
     /// in the environment before every run. Called at startup, after an upload,
     /// and on every resize.
     fn configure(self: &Rc<App>) {
-        let ledger_file = self.main.borrow().as_deref().map(hledger::mounted_path);
+        let ledger_file = self.loaded.borrow().main().map(hledger::mounted_path);
         let (columns, lines) = self.screen.size();
         let engine = crate::hledger_info::engine_url();
         spawn_local(async move {
@@ -1168,15 +1175,9 @@ impl App {
     }
 
     /// Stop the running command by throwing the engine's worker away.
-    ///
-    /// The worker is replaced on the next run, so the environment has to be given
-    /// to it again, a new worker knows nothing about the journal or the terminal
-    /// size.
-    fn cancel(self: &Rc<App>) {
-        let app = Rc::clone(self);
-        spawn_local(async move {
+    fn cancel(&self) {
+        spawn_local(async {
             let _ = hledger::cancel().await;
-            app.configure();
         });
     }
 
@@ -1208,7 +1209,7 @@ impl App {
             // outside editor made — an included journal among them — is what the
             // engine gets. Without this the copies in memory were the engine's whole
             // filesystem, forever.
-            let folder = app.writable.borrow().is_some();
+            let folder = app.loaded.borrow().folder().is_some();
             if folder {
                 let report = app.host_refresh().await;
                 if let Some(error) = report.error {
@@ -1220,7 +1221,7 @@ impl App {
                     ));
                 }
             }
-            let files = app.files.borrow().clone();
+            let files = app.loaded.borrow().files().to_vec();
             let result = hledger::run(HledgerRequest::new(argv, files)).await;
             app.finish(result);
         });
@@ -1232,6 +1233,7 @@ impl App {
     ) {
         match result {
             Ok(output) => {
+                self.engine_ready.set(true);
                 let (visible, note) = terminal::visible_output(&output.stdout);
                 if !visible.trim().is_empty() {
                     self.output(&visible, None);
@@ -1241,7 +1243,7 @@ impl App {
                 // sentence is the true one, so it replaces the engine's complaint and the
                 // exit status that would only repeat it.
                 let unloaded = output.is_failure()
-                    && self.files.borrow().is_empty()
+                    && self.loaded.borrow().files().is_empty()
                     && terminal::missing_journal(&output.stderr);
                 if unloaded {
                     self.say(&terminal::no_files());
@@ -1300,23 +1302,19 @@ impl App {
         });
     }
 
-    /// Start loading the engine as soon as someone shows they mean to use it.
+    /// Download and compile the engine, while the first command is still being thought of.
     ///
-    /// The engine is a 13 MB wasm binary, and fetching and compiling it takes
-    /// seconds: paying that after Enter is what makes a first command look broken.
-    /// The first keystroke is the earliest honest sign that this visit will run
-    /// something, so the download starts then, while the command is still being
-    /// typed. A visitor who only reads the banner costs nothing.
-    fn warm_engine(self: &Rc<App>) {
-        if self.engine_warming.replace(true) {
-            return;
-        }
+    /// It is the largest thing here by far, and paying for it after Enter is what makes a
+    /// first command look broken. Nothing waits for this: a run asks for the engine too, so
+    /// one that comes first only means the run waited instead.
+    fn load_engine(self: &Rc<App>) {
         let app = Rc::clone(self);
         spawn_local(async move {
-            // Init is idempotent, and a run asks for it too, so losing the race
-            // here only means the run waited for it.
-            if hledger::bridge::init().await.is_ok() {
-                app.engine_ready.set(true);
+            match hledger::init().await {
+                Ok(()) => app.engine_ready.set(true),
+                // Ctrl+C on a command that was waiting for the same download.
+                Err(EngineError::Cancelled) => {}
+                Err(error) => app.announce(&error.to_string()),
             }
         });
     }
@@ -1541,19 +1539,18 @@ impl App {
     /// main}`.
     fn host_files(&self) -> JsValue {
         let array = js_sys::Array::new();
-        let writable = self.writable.borrow();
-        let main = self.main.borrow();
-        for file in self.files.borrow().iter() {
+        let loaded = self.loaded.borrow();
+        for file in loaded.files() {
             let entry = Object::new();
             let _ = Reflect::set(&entry, &"path".into(), &JsValue::from_str(&file.path));
-            let on_disk = writable
-                .as_ref()
+            let on_disk = loaded
+                .folder()
                 .is_some_and(|opened| opened.files.contains_key(&file.path));
             let _ = Reflect::set(&entry, &"writable".into(), &JsValue::from_bool(on_disk));
             let _ = Reflect::set(
                 &entry,
                 &"main".into(),
-                &JsValue::from_bool(main.as_deref() == Some(file.path.as_str())),
+                &JsValue::from_bool(loaded.main() == Some(file.path.as_str())),
             );
             array.push(&entry);
         }
@@ -1562,20 +1559,19 @@ impl App {
 
     /// One loaded file's contents, or `null` if no file has that path.
     fn host_read(&self, path: &str) -> JsValue {
-        self.files
+        self.loaded
             .borrow()
-            .iter()
-            .find(|file| file.path == path)
-            .map(|file| JsValue::from_str(&file.contents))
+            .contents(path)
+            .map(JsValue::from_str)
             .unwrap_or(JsValue::NULL)
     }
 
     /// Write one loaded file back to the folder it came from.
     async fn host_save(self: &Rc<App>, path: &str, contents: &str) -> Result<(), String> {
         let known = {
-            let writable = self.writable.borrow();
-            let opened = writable
-                .as_ref()
+            let loaded = self.loaded.borrow();
+            let opened = loaded
+                .folder()
                 .ok_or_else(|| "no folder is open for editing; run `open` first".to_string())?;
             opened
                 .files
@@ -1586,18 +1582,31 @@ impl App {
 
         let updated = fs_access::write_file(path, &known, contents).await?;
 
-        if let Some(opened) = self.writable.borrow_mut().as_mut() {
-            opened.files.insert(path.to_string(), updated);
+        if self.take_in(path, &known, updated, contents.to_string()) {
+            self.remember();
+            self.configure();
         }
-        {
-            let mut files = self.files.borrow_mut();
-            files.retain(|file| file.path != path);
-            files.push(JournalFile::new(path, contents));
-            files.sort_by(|left, right| left.path.cmp(&right.path));
-        }
-        self.remember();
-        self.configure();
         Ok(())
+    }
+
+    /// Take in what is now on disk for one of the folder's files.
+    ///
+    /// Only if nothing moved it since `known`: reading and writing take time, and a load, a
+    /// save or another refresh that finished first has the newer word on it.
+    fn take_in(
+        &self,
+        path: &str,
+        known: &fs_access::FileRef,
+        now: fs_access::FileRef,
+        contents: String,
+    ) -> bool {
+        let mut loaded = self.loaded.borrow_mut();
+        match loaded.folder_mut().and_then(|opened| opened.files.get_mut(path)) {
+            Some(entry) if !refresh::differs(stat_of(entry), stat_of(known)) => *entry = now,
+            _ => return false,
+        }
+        loaded.put(path, contents);
+        true
     }
 
     /// Read the open folder again, taking in every file that moved on disk.
@@ -1607,7 +1616,7 @@ impl App {
     /// file that cannot be read is left as it was. With no folder open there is
     /// nothing to read, and the report is empty.
     async fn host_refresh(self: &Rc<App>) -> Report {
-        let known: Vec<(String, fs_access::FileRef)> = match self.writable.borrow().as_ref() {
+        let known: Vec<(String, fs_access::FileRef)> = match self.loaded.borrow().folder() {
             Some(opened) => opened
                 .files
                 .iter()
@@ -1623,29 +1632,9 @@ impl App {
                 Reread::Missing => Outcome::Missing,
                 Reread::Failed(reason) => Outcome::Failed(reason),
                 Reread::Changed { contents, file } => {
-                    // Taken in only if nothing moved this file while it was being
-                    // read: a save, another refresh, or a new `open` that finished
-                    // first has the newer word on it.
-                    let current = {
-                        let mut writable = self.writable.borrow_mut();
-                        match writable
-                            .as_mut()
-                            .and_then(|opened| opened.files.get_mut(&path))
-                        {
-                            Some(entry) if !refresh::differs(stat_of(entry), stat_of(&known)) => {
-                                *entry = file;
-                                true
-                            }
-                            _ => false,
-                        }
-                    };
-                    if !current {
+                    if !self.take_in(&path, &known, file, contents) {
                         continue;
                     }
-                    let mut files = self.files.borrow_mut();
-                    files.retain(|loaded| loaded.path != path);
-                    files.push(JournalFile::new(&path, contents));
-                    files.sort_by(|left, right| left.path.cmp(&right.path));
                     Outcome::Changed
                 }
             };
@@ -1653,8 +1642,6 @@ impl App {
         }
 
         if report.any_changed() {
-            // The account names were read from the text just replaced.
-            *self.accounts.borrow_mut() = None;
             self.remember();
             self.configure();
         }
@@ -1666,7 +1653,7 @@ impl App {
     /// A plugin gets no more power than the person typing: it cannot change a journal,
     /// and it cannot write a report over a loaded file.
     async fn host_run(self: &Rc<App>, command: &str) -> Result<String, String> {
-        if let Some(refusal) = terminal::read_only_refusal(command, self.writable.borrow().is_some()) {
+        if let Some(refusal) = terminal::read_only_refusal(command, self.loaded.borrow().folder().is_some()) {
             return Err(refusal);
         }
         let argv = hledger::argv_for(command)?;
@@ -1675,7 +1662,7 @@ impl App {
                 "-o would write over the loaded file {clash}, and this session is read-only"
             ));
         }
-        let files = self.files.borrow().clone();
+        let files = self.loaded.borrow().files().to_vec();
         let unloaded = files.is_empty();
         let output = hledger::run(HledgerRequest::new(argv, files))
             .await
@@ -1726,8 +1713,17 @@ impl App {
             // A theme contributed by a plugin could not be applied before its repository
             // was read, which only happens here.
             app.restore_theme();
-            app.title("");
-            // No prompt: the greeting has not been written yet, and the boot task draws it.
+            app.plugins_loading.set(false);
+            let held = app.held.borrow_mut().take();
+            if let Some(line) = held {
+                app.busy.set(false);
+                app.title("");
+                app.run_line(line);
+                app.handle_waiting();
+            } else if !app.busy.get() {
+                app.title("");
+                app.redraw_prompt();
+            }
         });
     }
 
@@ -1756,14 +1752,20 @@ impl App {
                     (name.to_string(), summary)
                 })
                 .collect();
-            let repositories: Vec<(String, bool)> = registry
-                .repositories()
+            // The remembered ones too: one that did not load this visit is still fetched on
+            // every visit, and `plugins remove` needs its name.
+            let mut urls: Vec<String> =
+                registry.repositories().into_iter().map(str::to_string).collect();
+            for url in settings(|settings| settings.repositories.clone()) {
+                if !urls.contains(&url) {
+                    urls.push(url);
+                }
+            }
+            let repositories: Vec<(String, bool)> = urls
                 .into_iter()
                 .map(|url| {
-                    (
-                        url.to_string(),
-                        BUNDLED_REPOSITORIES.contains(&url),
-                    )
+                    let bundled = BUNDLED_REPOSITORIES.contains(&url.as_str());
+                    (url, bundled)
                 })
                 .collect();
             (installed, repositories)
@@ -1814,13 +1816,15 @@ impl App {
 
     /// `plugins remove <url>`: forget that repository.
     fn forget_repository(self: &Rc<App>, url: String) {
+        // Remembered or installed: a repository that failed to load is only the first, and a
+        // bundled one only the second.
+        let known = settings(|settings| settings.has_repository(&url))
+            || self.registry.borrow().repositories().contains(&url.as_str());
         let removed = self.registry.borrow_mut().remove_repository(&url);
-        if removed > 0 {
-            update_settings(|settings| {
-                settings.repositories.retain(|known| known != &url);
-            });
-        }
-        self.say(&terminal::plugin_removed(&url, removed));
+        update_settings(|settings| {
+            settings.repositories.retain(|known| known != &url);
+        });
+        self.say(&terminal::plugin_removed(&url, known.then_some(removed)));
         // A bundled repository comes back, and saying so beats leaving the user to
         // discover it on the next visit.
         if BUNDLED_REPOSITORIES.contains(&url.as_str()) {
@@ -1948,11 +1952,7 @@ impl App {
     }
 
     fn file_contents(&self, path: &str) -> Option<String> {
-        self.files
-            .borrow()
-            .iter()
-            .find(|file| file.path == path)
-            .map(|file| file.contents.clone())
+        self.loaded.borrow().contents(path).map(str::to_string)
     }
 
     fn apply_settings_text(self: &Rc<App>, text: &str) {
@@ -2145,14 +2145,8 @@ impl App {
         self.busy.set(false);
         // Whatever was running has stopped, whether it printed, drew, or failed.
         self.title("");
-        let pending = std::mem::take(&mut *self.pending.borrow_mut());
-        if pending.is_empty() {
-            self.prompt();
-        } else {
-            // Replay what was typed while the engine ran, which may itself end in
-            // an Enter.
-            self.handle(&pending);
-        }
+        self.prompt();
+        self.handle_waiting();
     }
 
 
@@ -2162,19 +2156,17 @@ impl App {
     /// got one here yet: `demo` is the difference between "upload something" and
     /// seeing a report.
     fn load_demo(self: &Rc<App>) {
-        *self.files.borrow_mut() = vec![
+        let files = vec![
             JournalFile::new("hledger.journal", terminal::DEMO_JOURNAL),
             JournalFile::new("demo-prices.journal", terminal::DEMO_PRICES),
         ];
-        *self.main.borrow_mut() = journal::choose_main(&self.files.borrow());
-        *self.accounts.borrow_mut() = None;
-
-        self.remember();
-        self.configure();
-        let text = match self.main.borrow().as_deref() {
-            Some(main) => terminal::demo_loaded(self.files.borrow().len(), main),
+        let main = journal::choose_main(&files);
+        let text = match main.as_deref() {
+            Some(main) => terminal::demo_loaded(files.len(), main),
             None => "The demo journal could not be selected.".to_string(),
         };
+        self.replace_loaded(files, main, None);
+        self.remember();
         self.announce(&text);
     }
 
@@ -2245,7 +2237,8 @@ impl App {
                 height,
             })
         };
-        let mut out = String::from("\r\u{1b}[J");
+        self.lift_prompt();
+        let mut out = String::new();
         out.push_str(&lines.join("\r\n"));
         if lines.len() > 1 {
             out.push_str(&format!("\u{1b}[{}A", lines.len() - 1));
@@ -2255,11 +2248,12 @@ impl App {
             out.push_str(&format!("\u{1b}[{column}C"));
         }
         self.screen.write(&out);
+        self.prompt_line.borrow_mut().replaced(lines.len());
     }
 
     fn close_finder(self: &Rc<App>, line: &str) {
         *self.finder.borrow_mut() = None;
-        self.screen.write("\r\u{1b}[J");
+        self.lift_prompt();
         self.editor.borrow_mut().set_line(line);
         self.prompt();
     }
@@ -2400,7 +2394,7 @@ impl App {
                 // A drag with no files is a text selection being moved; leave it.
                 let carries_files = event
                     .data_transfer()
-                    .map(|transfer| transfer.types().length() > 0)
+                    .map(|transfer| transfer.types().includes(&JsValue::from_str("Files"), 0))
                     .unwrap_or(false);
                 if !carries_files {
                     return;
@@ -2509,7 +2503,20 @@ impl App {
         let from = *self.last_hit.borrow();
         match terminal::search_lines(&output, term, from, backwards) {
             Some(hit) => {
-                self.screen.reveal(hit.row, hit.column, hit.length);
+                // xterm selects by cells, and the search counts characters.
+                let line: Vec<char> = output
+                    .iter()
+                    .find(|(row, _)| *row == hit.row)
+                    .map(|(_, line)| line.chars().collect())
+                    .unwrap_or_default();
+                let cells_in = |from: usize, count: usize| -> usize {
+                    line.iter().skip(from).take(count).map(|c| cells::of(*c)).sum()
+                };
+                self.screen.reveal(
+                    hit.row,
+                    cells_in(0, hit.column),
+                    cells_in(hit.column, hit.length),
+                );
                 *self.last_hit.borrow_mut() = Some((hit.row, hit.column));
                 // Deliberately without repeating the term: the status line is on
                 // screen, and a line containing the term would be found by the
@@ -2573,7 +2580,7 @@ impl App {
     /// which is the one place a browser lets an application speak without writing to
     /// the terminal. Failures are kept until the next Tab for the same reason.
     fn ensure_accounts(self: &Rc<App>) {
-        if self.accounts.borrow().is_some() || self.files.borrow().is_empty() {
+        if self.loaded.borrow().accounts().is_some() || self.loaded.borrow().files().is_empty() {
             return;
         }
         if self.accounts_loading.replace(true) {
@@ -2588,7 +2595,10 @@ impl App {
     /// On a large journal this is a whole run, several seconds, so it happens when
     /// someone first presses Tab rather than at startup.
     fn fetch_accounts(self: &Rc<App>) {
-        let files = self.files.borrow().clone();
+        let (files, revision) = {
+            let loaded = self.loaded.borrow();
+            (loaded.files().to_vec(), loaded.revision())
+        };
         let app = Rc::clone(self);
         spawn_local(async move {
             let request =
@@ -2604,12 +2614,14 @@ impl App {
                         .filter(|line| !line.is_empty())
                         .map(str::to_string)
                         .collect();
-                    *app.accounts.borrow_mut() = Some(names);
+                    app.loaded.borrow_mut().set_accounts(names, revision);
                 }
                 Ok(output) => {
                     *app.accounts_error.borrow_mut() =
                         Some(format!("Account names could not be read: {}", output.failure_message()));
                 }
+                // Ctrl+C stopped a command queued behind this; the next Tab asks again.
+                Err(EngineError::Cancelled) => {}
                 Err(error) => {
                     *app.accounts_error.borrow_mut() =
                         Some(format!("Account names could not be read: {error}"));
@@ -2630,9 +2642,13 @@ impl App {
         let Some(store) = self.store.borrow().clone() else {
             return;
         };
-        let files = self.files.borrow().clone();
-        let session = Session {
-            main_journal: self.main.borrow().clone(),
+        let (files, session) = {
+            let loaded = self.loaded.borrow();
+            let session = Session {
+                main_journal: loaded.main().map(str::to_string),
+                outside_folder: loaded.folder().is_none(),
+            };
+            (loaded.files().to_vec(), session)
         };
         spawn_local(async move {
             // A cache that cannot be written is a lost convenience, never an
@@ -2672,11 +2688,10 @@ async fn boot(app: Rc<App>) {
                 let main = remembered
                     .filter(|path| files.iter().any(|file| &file.path == path))
                     .or_else(|| journal::choose_main(&files));
-                *app.main.borrow_mut() = main.clone();
-                *app.files.borrow_mut() = files;
-                app.configure();
+                let count = files.len();
+                app.replace_loaded(files, main.clone(), None);
                 state = match main {
-                    Some(main) => terminal::resumed(app.files.borrow().len(), &main),
+                    Some(main) => terminal::resumed(count, &main),
                     None => "Resumed your upload, but none of it looks like a journal \
                              (.journal, .hledger or .j)."
                         .to_string(),
@@ -2688,20 +2703,22 @@ async fn boot(app: Rc<App>) {
             // Usually it does not: a reload drops the permission back to "ask",
             // and only a gesture can restore it, so the handle is kept for
             // `reopen` and the terminal says so.
+            // When something else was loaded after it, that is what comes back, and the
+            // folder waits for `reopen` without being mentioned.
             if let Some(root) = handle {
-                if fs_access::query_write(&root).await
+                if session.outside_folder {
+                    *app.remembered.borrow_mut() = Some(root);
+                } else if fs_access::query_write(&root).await
                     && let Ok(opened) = fs_access::read_directory(root.clone()).await
                 {
                     let main = session
                         .main_journal
                         .filter(|path| opened.picked.files.iter().any(|file| &file.path == path))
                         .or_else(|| journal::choose_main(&opened.picked.files));
-                    *app.files.borrow_mut() = opened.picked.files.clone();
-                    *app.main.borrow_mut() = main.clone();
-                    *app.writable.borrow_mut() = Some(opened);
-                    app.configure();
+                    let count = opened.picked.files.len();
+                    app.replace_loaded(opened.picked.files.clone(), main.clone(), Some(opened));
                     state = match main {
-                        Some(main) => terminal::resumed(app.files.borrow().len(), &main),
+                        Some(main) => terminal::resumed(count, &main),
                         None => {
                             "Opened your folder, but none of it looks like a journal.".to_string()
                         }
@@ -2726,12 +2743,11 @@ async fn boot(app: Rc<App>) {
         .write(&terminal::to_terminal_text(&terminal::wrap_to(&banner, columns)));
     app.say(&state);
 
-    // Compile the engine now, so the first real command is not the thing waiting
-    // for the download.
-    if let Err(error) = hledger::init().await {
-        app.announce(&error.to_string());
-    }
-    app.prompt();
+    // Before the engine is asked for: its URL is part of what this sends, and with nothing
+    // loaded nothing else has sent it.
+    app.configure();
+    app.settle();
+    app.load_engine();
 }
 
 

@@ -8,7 +8,7 @@
  * for every panel refresh, and a frozen tab cannot even repaint a spinner.
  *
  * Why this file exists instead of the published bridge: the `hledger-wasm`
- * package's own JavaScript bridge re-fetches and re-instantiates the ~18 MB
+ * package's own JavaScript bridge re-fetches and re-instantiates the whole
  * module on *every* call, and captures output with a line-buffered writer that
  * drops a trailing partial line, which would corrupt JSON that does not end in
  * a newline. Here the module is compiled once, and stdout/stderr are captured as
@@ -21,7 +21,7 @@
  *        any of which may also carry `module` + `moduleUrl`: a WebAssembly.Module
  *        the main thread compiled for exactly `moduleUrl`, handed to a worker
  *        spawned after a cancel so it instantiates instead of fetching and
- *        compiling the 13 MB again. It is used only when `moduleUrl` is the
+ *        compiling it all again. It is used only when `moduleUrl` is the
  *        URL this worker would fetch itself.
  *   out: { id, type: 'configured' | 'ready' | 'result' | 'error', ... }
  *        { type: 'compiled', wasmPath, module }  (no id: unsolicited, after a
@@ -121,9 +121,32 @@ function post(message) {
   self.postMessage(message);
 }
 
+/**
+ * Put the engine where the service worker looks for it.
+ *
+ * On a first visit the engine is asked for before the service worker has taken the page
+ * over, so it never sees the download, and asking for it again would be a second one: a
+ * browser need not keep a file this size in its HTTP cache. The name is the one sw.js builds
+ * from the same version.
+ */
+async function keepOffline(path, bytes) {
+  const version = new URL(path, self.location.href).searchParams.get('v');
+  if (version === null || typeof caches === 'undefined') {
+    return;
+  }
+  try {
+    if (!(await caches.match(path))) {
+      const cache = await caches.open(`hledger-anywhere-${version}`);
+      await cache.put(path, new Response(bytes, { headers: { 'content-type': 'application/wasm' } }));
+    }
+  } catch {
+    // Storage can refuse it, and then the next visit downloads it again.
+  }
+}
+
 function ensureCompiled() {
   if (compiled === null && provided !== null && provided.url === wasmPath) {
-    // Already compiled, for exactly this URL: the 13 MB fetch and the compile
+    // Already compiled, for exactly this URL: the fetch and the compile
     // both happened in a previous worker, and the main thread kept the module.
     compiled = Promise.resolve(provided.module);
   }
@@ -149,6 +172,7 @@ function ensureCompiled() {
         );
       }
       const bytes = await response.arrayBuffer();
+      void keepOffline(path, bytes);
       return WebAssembly.compile(bytes);
     })();
     // A failed attempt must not be cached, or a transient error would be

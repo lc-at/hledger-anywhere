@@ -33,7 +33,7 @@ pub fn describe() -> String {
 }
 
 /// A URL that changes when the bytes change is what lets the service worker serve
-/// 13 MB from the cache without ever asking the network: for an immutable URL
+/// the engine from the cache without ever asking the network: for an immutable URL
 /// there is no such thing as a stale answer. Without it, either every visit
 /// revalidates the whole engine or a new one can be missed.
 pub fn engine_url() -> String {

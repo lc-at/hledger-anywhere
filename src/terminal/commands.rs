@@ -39,7 +39,7 @@ pub enum Command<'a> {
     Hledger(&'a str),
 }
 
-/// Only four words are the app's; the rest belong to hledger, which is why the
+/// Only a few words are the app's; the rest belong to hledger, which is why the
 /// fallback case is the interesting one.
 pub fn classify(line: &str) -> Command<'_> {
     let trimmed = line.trim();

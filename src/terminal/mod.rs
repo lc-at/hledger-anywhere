@@ -778,44 +778,6 @@ pub fn single_argument(rest: &str) -> Result<Option<String>, String> {
 }
 
 
-/// Terminals deliver a paste as one string with newlines in it, which otherwise
-/// ends up inserted into the line being edited, a journal snippet pasted into a
-/// single-line editor is how this was noticed. `rest` is what follows the last
-/// newline, if anything: it belongs on the line still being typed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Paste {
-    pub lines: Vec<String>,
-    pub rest: String,
-}
-
-/// A single character is never a paste, however it looks, so Enter stays Enter.
-pub fn paste(data: &str) -> Option<Paste> {
-    if !data.contains(['\n', '\r']) || data.chars().count() < 2 {
-        return None;
-    }
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut characters = data.chars().peekable();
-    while let Some(character) = characters.next() {
-        match character {
-            '\r' => {
-                // CRLF is one newline, not two.
-                if characters.peek() == Some(&'\n') {
-                    characters.next();
-                }
-                lines.push(std::mem::take(&mut current));
-            }
-            '\n' => lines.push(std::mem::take(&mut current)),
-            _ => current.push(character),
-        }
-    }
-    Some(Paste {
-        lines,
-        rest: current,
-    })
-}
-
-
 /// Commands that cannot work in this engine, refused before anything runs.
 ///
 /// Two reasons, in hledger 2's command set: a command that asks questions as it
@@ -946,50 +908,32 @@ pub fn parse_alias(text: &str) -> AliasEdit {
 
 /// Expand the command word of `line` if it is an alias.
 ///
-/// Only the first word is looked at, and only once: an alias whose expansion
-/// begins with another alias is left alone rather than followed, because a loop
-/// between two aliases would otherwise be a hang. The rest of the line is the
-/// argument list and passes through untouched, so `bal --depth 2` works.
+/// An alias may name another, and each is expanded once, as in a shell: `balance` can stand
+/// for `balance --tree`, and two that name each other come to an end. The rest of the line
+/// is the argument list and passes through untouched, so `bal --depth 2` works.
 ///
-/// Returns the line to run and the alias that was used, if any.
+/// Returns the line to run and the alias that was typed, if any.
 pub fn expand_alias(
     line: &str,
     aliases: &[(String, String)],
 ) -> (String, Option<(String, String)>) {
     let mut line = line.trim().to_string();
-    let mut first: Option<(String, String)> = None;
+    let mut used: Vec<&(String, String)> = Vec::new();
 
-    // An alias may point at another alias, and did not: `alias y=q` handed hledger the
-    // word `q` and hledger said it had never heard of it. This keeps expanding until the
-    // first word is one nothing answers to, and stops at a limit so two aliases pointing
-    // at each other end with an answer instead of hanging the terminal.
-    for _ in 0..MAX_ALIAS_DEPTH {
+    loop {
         let (head, rest) = split_first_token(&line);
-        let Some((name, expansion)) = aliases
-            .iter()
-            .find(|(name, _)| name == &head)
-            .map(|(name, expansion)| (name.clone(), expansion.clone()))
-        else {
+        let Some(alias) = aliases.iter().find(|(name, _)| name == &head) else {
             break;
         };
-        if first.is_none() {
-            first = Some((name, expansion.clone()));
+        if used.contains(&alias) {
+            break;
         }
-        line = if rest.trim().is_empty() {
-            expansion
-        } else {
-            format!("{expansion} {}", rest.trim())
-        };
+        used.push(alias);
+        line = format!("{} {}", alias.1, rest.trim()).trim_end().to_string();
     }
 
-    (line, first)
+    (line, used.first().map(|alias| (*alias).clone()))
 }
-
-/// How many aliases deep an expansion goes before it is left alone.
-///
-/// A chain of aliases is useful; two that point at each other are a loop, and a loop has to
-/// end somewhere.
-const MAX_ALIAS_DEPTH: usize = 8;
 
 /// Where a search term was found in the scrollback.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1114,15 +1058,20 @@ pub fn font_size(text: &str) -> Result<u32, String> {
 // The pieces live next door, re-exported so `terminal::bold` and the rest are still one
 // namespace to the rest of the app.
 mod capture;
+pub mod cells;
 mod commands;
 mod history;
+mod input;
 mod messages;
+mod prompt;
 mod text;
 
 pub use capture::*;
 pub use commands::*;
 pub use history::*;
+pub use input::Input;
 pub use messages::*;
+pub use prompt::PromptLine;
 pub use text::*;
 
 #[cfg(test)]
@@ -1449,14 +1398,21 @@ mod tests {
 
     #[test]
     fn aliases_that_point_at_each_other_stop() {
-        // The limit, not a hang: the terminal has to come back.
+        // The terminal has to come back.
         let aliases = vec![
             ("a".to_string(), "b".to_string()),
             ("b".to_string(), "a".to_string()),
         ];
         let (line, used) = expand_alias("a", &aliases);
-        assert!(line == "a" || line == "b", "{line}");
+        assert_eq!(line, "a", "round once, and no further");
         assert!(used.is_some());
+    }
+
+    #[test]
+    fn an_alias_for_the_command_it_is_named_after_expands_once() {
+        let aliases = vec![("balance".to_string(), "balance --tree".to_string())];
+        let (line, _) = expand_alias("balance expenses", &aliases);
+        assert_eq!(line, "balance --tree expenses");
     }
 
     #[test]
@@ -1747,18 +1703,6 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_redraws_in_place_and_returns_the_cursor() {
-        // Middle of the line: two characters follow the cursor, so it steps back
-        // two columns after writing them.
-        assert_eq!(prompt_redraw("$ ", "balance", 5), "\r\u{1b}[K$ balance\u{1b}[2D");
-        // End of the line: nothing to step back over.
-        assert_eq!(prompt_redraw("$ ", "balance", 7), "\r\u{1b}[K$ balance");
-        assert_eq!(prompt_redraw("$ ", "", 0), "\r\u{1b}[K$ ");
-        // The cursor index is in characters, not bytes.
-        assert_eq!(prompt_redraw("$ ", "café", 4), "\r\u{1b}[K$ café");
-    }
-
-    #[test]
     fn the_writers_are_refused_with_a_reason() {
         assert!(read_only_refusal("balance", false).is_none());
         assert!(read_only_refusal("balance --depth 2", false).is_none());
@@ -1927,7 +1871,7 @@ mod tests {
             no_journal(),
             bundled_returns("/plugins/plugins.json"),
             plugin_installed("./p.json", &["chart".to_string()], &["bad: no name".to_string()]),
-            plugin_removed("./p.json", 2),
+            plugin_removed("./p.json", Some(2)),
             plugin_usage("nonsense"),
             settings_list(&[("font".to_string(), "14px".to_string())]),
             settings_exported("hledger-anywhere-settings.json", 1024),
@@ -2464,34 +2408,6 @@ mod tests {
         assert!(complaint.contains("on or off"), "{complaint}");
         assert!(complaint.contains("screenreader on"), "{complaint}");
     }
-
-    #[test]
-    fn a_paste_is_split_into_lines_and_a_remainder() {
-        // An ordinary keypress is not a paste, however many bytes it is.
-        assert_eq!(paste("a"), None);
-        assert_eq!(paste("balance --tree"), None);
-        assert_eq!(paste(""), None);
-
-        // A pasted snippet: complete lines, and whatever follows the last newline
-        // belongs on the line still being typed.
-        let pasted = paste("2024-01-01 * Coffee\n    expenses:food  $4\n").expect("a paste");
-        assert_eq!(
-            pasted.lines,
-            vec!["2024-01-01 * Coffee", "    expenses:food  $4"]
-        );
-        assert_eq!(pasted.rest, "");
-
-        let pasted = paste("first\r\nsecond\r\nthird").expect("a paste");
-        assert_eq!(pasted.lines, vec!["first", "second"]);
-        assert_eq!(pasted.rest, "third", "CRLF is one newline, not two");
-
-        // A blank line in the middle is a line of its own, not something to drop.
-        let pasted = paste("a\n\nb").expect("a paste");
-        assert_eq!(pasted.lines, vec!["a", ""]);
-        assert_eq!(pasted.rest, "b");
-    }
-
-
 
     #[test]
     fn a_quoted_argument_stays_one_argument_without_its_quotes() {

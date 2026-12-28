@@ -1,7 +1,7 @@
 /**
  * hledger-anywhere's service worker: the second visit should not need a network.
  *
- * The engine alone is 13 MB, and nothing about a journal changes between two
+ * The engine is most of the download, and nothing about a journal changes between two
  * commands, so caching it is the difference between "a terminal you can use on a
  * train" and "a page that loads for ten seconds".
  *
@@ -20,10 +20,15 @@
  */
 
 const VERSION = new URL(self.location.href).searchParams.get('v') || 'dev';
+// js/hledger-worker.js builds the same name.
 const CACHE = `hledger-anywhere-${VERSION}`;
 
 /**
- * What a first visit must fetch to render the terminal.
+ * Everything the build ships but the engine, so one visit is enough to work without a
+ * network. The page asks for most of it before this worker is there to see, and for a
+ * plugin's files only when the plugin is used. The engine is kept by the worker that
+ * downloaded it, `keepOffline` in js/hledger-worker.js. scripts/check-visits.mjs fails when a
+ * file in dist/ is missing here.
  *
  * Individual failures are tolerated: one missing file should not leave the app
  * with no service worker at all, and the fetch handler will cache whatever it
@@ -33,9 +38,12 @@ const SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/hledger-anywhere.js',
+  '/hledger-anywhere_bg.wasm',
   '/css/app.css',
   '/js/hledger-wasi.js',
   '/js/hledger-worker.js',
+  '/js/plugins.js',
   '/js/vendor/xterm/xterm.js',
   '/js/vendor/xterm/xterm.css',
   '/js/vendor/xterm/addon-fit.js',
@@ -44,9 +52,30 @@ const SHELL = [
   '/js/vendor/wasi_defs.js',
   '/js/vendor/fd.js',
   '/js/vendor/fs_mem.js',
+  '/js/vendor/fs_opfs.js',
+  '/js/vendor/debug.js',
+  '/js/vendor/strace.js',
+  '/plugins/plugins.json',
+  '/plugins/window-kit.js',
+  '/plugins/chart.js',
+  '/plugins/chart-args.js',
+  '/plugins/chart-d3.js',
+  '/plugins/chart-data.js',
+  '/plugins/chart-more.js',
+  '/plugins/chart-play.js',
+  '/plugins/chart-ui.js',
+  '/plugins/chart-window.js',
+  '/plugins/edit.js',
+  '/plugins/edit-window.js',
+  '/plugins/reconcile.js',
+  '/plugins/reconcile-data.js',
+  '/plugins/reconcile-window.js',
+  '/plugins/vendor/ace/ace.js',
+  '/plugins/vendor/d3/d3.min.js',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/favicon.svg',
+  '/icons/favicon-48.png',
   '/icons/favicon-32.png',
   '/icons/favicon-16.png',
   '/icons/apple-touch-icon.png',
@@ -133,7 +162,7 @@ self.addEventListener('fetch', (event) => {
  * Keep a copy of a good response, without making the page wait for it or depend on it.
  *
  * Caching is best effort. A browser can refuse an entry: a full quota, a private window, or
- * one that will not store the 13 MB engine at all, which is what Chrome did here, with
+ * one that will not store an engine this size at all, which is what Chrome did here, with
  * "Cache.put() encountered a network error" for a body it had just downloaded intact. When
  * the put was awaited before answering, that refusal became the answer, and the engine failed
  * to load from a network that had delivered every byte of it. Now the page gets the response

@@ -212,28 +212,20 @@ impl Screen {
         lines
     }
 
-    /// Scroll the line at buffer index `row` into view and select the match.
+    /// Scroll the line at buffer index `row` into view and select `length` cells of it.
     pub fn reveal(&self, row: usize, column: usize, length: usize) {
         if let Some(scroll) = method(&self.terminal, "scrollToLine") {
             let _ = scroll.call1(&self.terminal, &JsValue::from_f64(row as f64));
         }
-        let Some(select) = method(&self.terminal, "select") else {
-            return;
-        };
-        // `select` works in viewport coordinates, so the row has to be converted
-        // after scrolling, otherwise every match above the fold selects the
-        // wrong line.
-        let viewport = self
-            .buffer()
-            .and_then(|active| property(&active, "viewportY"))
-            .unwrap_or(0.0);
-        let view_row = (row as f64 - viewport).max(0.0);
-        let _ = select.call3(
-            &self.terminal,
-            &JsValue::from_f64(column as f64),
-            &JsValue::from_f64(view_row),
-            &JsValue::from_f64(length as f64),
-        );
+        // A buffer row here too, not one counted from the top of the screen.
+        if let Some(select) = method(&self.terminal, "select") {
+            let _ = select.call3(
+                &self.terminal,
+                &JsValue::from_f64(column as f64),
+                &JsValue::from_f64(row as f64),
+                &JsValue::from_f64(length as f64),
+            );
+        }
     }
 
     /// xterm's active buffer, which holds the scrollback.

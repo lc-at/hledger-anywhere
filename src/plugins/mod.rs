@@ -231,13 +231,14 @@ impl Registry {
         before - self.plugins.len()
     }
 
-    /// Only repositories that registered something; a theme-only repository is
-    /// not listed here.
+    /// The repositories that gave this visit a plugin or a theme.
     pub fn repositories(&self) -> Vec<&str> {
         let mut seen: Vec<&str> = Vec::new();
-        for plugin in &self.plugins {
-            if !plugin.repository.is_empty() && !seen.contains(&plugin.repository.as_str()) {
-                seen.push(plugin.repository.as_str());
+        let plugins = self.plugins.iter().map(|plugin| plugin.repository.as_str());
+        let themes = self.themes.iter().map(|(from, _, _)| from.as_str());
+        for repository in plugins.chain(themes) {
+            if !repository.is_empty() && !seen.contains(&repository) {
+                seen.push(repository);
             }
         }
         seen
@@ -456,8 +457,10 @@ mod tests {
         assert_eq!(names, vec!["a", "b"]);
 
         // A repository that is reloaded offers its themes once, and removing it takes them.
+        assert!(both.repositories().contains(&"/one/plugins.json"), "themes are enough to be listed");
         assert_eq!(both.remove_repository("/one/plugins.json"), 0);
         assert_eq!(both.themes().len(), 1);
+        assert_eq!(both.repositories(), vec!["/two/plugins.json"]);
         both.install(r##"{"name": "one", "themes": [{"name": "a"}]}"##, "/one/plugins.json")
             .expect("reloaded");
         both.install(r##"{"name": "one", "themes": [{"name": "a"}]}"##, "/one/plugins.json")

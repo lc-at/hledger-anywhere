@@ -1,7 +1,9 @@
 //! Escape sequences, colours, and turning text into something the terminal can draw.
 //!
 //! Everything here counts columns rather than bytes, because an escape sequence is not
-//! width: wrapping and the prompt's redraw both depend on that.
+//! width: wrapping depends on that.
+
+use super::cells;
 
 
 /// Bold. Used for anything the user can type.
@@ -102,14 +104,14 @@ pub fn wrap_to(text: &str, width: usize) -> String {
             out.push_str("\r\n");
         }
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if plain(line).chars().count() <= width {
+        if cells::width(&plain(line)) <= width {
             out.push_str(line);
             continue;
         }
         let mut column = 0;
         let mut started = false;
         for word in line.split(' ').filter(|word| !word.is_empty()) {
-            let size = plain(word).chars().count();
+            let size = cells::width(&plain(word));
             if started && column + 1 + size > width {
                 out.push_str("\r\n");
                 column = 0;
@@ -179,21 +181,6 @@ pub fn to_terminal_text(text: &str) -> String {
             }
             _ => out.push(character),
         }
-    }
-    out
-}
-
-/// The bytes that redraw the prompt line in place.
-///
-/// A terminal has no DOM to update: the line is redrawn by returning the cursor
-/// to the start of it, clearing to the end, writing the prompt and the line, and
-/// then moving the cursor back left over however many characters follow it. That
-/// is what a shell does, and it is why the editor itself is only data.
-pub fn prompt_redraw(prompt: &str, line: &str, cursor: usize) -> String {
-    let tail = line.chars().count().saturating_sub(cursor);
-    let mut out = format!("\r\u{1b}[K{prompt}{line}");
-    if tail > 0 {
-        out.push_str(&format!("\u{1b}[{tail}D"));
     }
     out
 }

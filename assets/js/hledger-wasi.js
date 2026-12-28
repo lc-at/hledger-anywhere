@@ -28,6 +28,12 @@
 const WORKER_URL = '/js/hledger-worker.js';
 const DEFAULT_WASM_PATH = '/wasm/hledger.wasm';
 
+function cancelled() {
+  const error = new Error('cancelled');
+  error.code = 'cancelled';
+  return error;
+}
+
 class HledgerWasi {
   constructor() {
     this.worker = null;
@@ -35,12 +41,19 @@ class HledgerWasi {
     this.pending = new Map();
     /** Tail of the request chain; keeps runs strictly sequential. */
     this.queue = Promise.resolve();
+    /** Counts cancels, so a task queued before one knows not to start after it. */
+    this.cancels = 0;
+    /**
+     * The last `configure`, which every new worker is told first: it starts with no journal
+     * and hledger's default width, whatever ended the one before it.
+     */
+    this.configuration = null;
     this.wasmPath = DEFAULT_WASM_PATH;
     /**
      * The last `WebAssembly.Module` a worker compiled, with the URL it compiled
      * it for. A worker dies on cancel but the compiled module does not: posting
      * it up here is what lets the next worker instantiate instead of fetching
-     * and compiling the 13 MB again. One slot — a share replaces the previous —
+     * and compiling it all again. One slot — a share replaces the previous —
      * so a changed engine URL can never be answered with a stale module.
      */
     this.compiled = null;
@@ -121,6 +134,10 @@ class HledgerWasi {
     };
 
     this.worker = worker;
+    if (this.configuration !== null) {
+      // Without waiting: the worker takes its messages in order, and the id is nobody's.
+      worker.postMessage({ id: 0, type: 'configure', ...this.configuration });
+    }
     return worker;
   }
 
@@ -147,7 +164,11 @@ class HledgerWasi {
 
   /** Run `task` after every previously queued task has settled. */
   _enqueue(task) {
-    const result = this.queue.then(task, task);
+    const cancels = this.cancels;
+    const result = this.queue.then(() => {
+      if (cancels !== this.cancels) throw cancelled();
+      return task();
+    });
     // Keep the chain alive regardless of individual failures.
     this.queue = result.then(
       () => undefined,
@@ -161,27 +182,25 @@ class HledgerWasi {
   }
 
   /**
-   * Stop the command that is running.
+   * Stop the command that is running, and everything queued behind it.
    *
    * The engine is one synchronous `_start()` inside the worker, so there is
    * nothing to signal and no way to ask it to stop: the only way is to throw the
    * worker away. The next run creates a new one, which starts from the compiled
    * module the last one shared (see `this.compiled`) when its URL still matches
-   * — instantiate only, no fetch and no compile — and the caller must
-   * reconfigure it, because a fresh worker starts with the default environment
-   * and no journal.
+   * — instantiate only, no fetch and no compile — and is given the last
+   * configuration before anything else.
    */
   cancel() {
+    this.cancels += 1;
     const worker = this.worker;
     this.worker = null;
     if (worker !== null) {
       worker.terminate();
     }
 
-    const error = new Error('cancelled');
-    error.code = 'cancelled';
     for (const entry of this.pending.values()) {
-      entry.reject(error);
+      entry.reject(cancelled());
     }
     this.pending.clear();
     return Promise.resolve();
@@ -200,14 +219,14 @@ class HledgerWasi {
     if (typeof options.wasmPath === 'string') {
       this.wasmPath = options.wasmPath;
     }
-    return this._enqueue(() =>
-      this._send('configure', {
-        wasmPath: this.wasmPath,
-        ledgerFile: options.ledgerFile,
-        columns: options.columns,
-        lines: options.lines,
-      }),
-    );
+    const configuration = {
+      wasmPath: this.wasmPath,
+      ledgerFile: options.ledgerFile,
+      columns: options.columns,
+      lines: options.lines,
+    };
+    this.configuration = configuration;
+    return this._enqueue(() => this._send('configure', configuration));
   }
 
   /**

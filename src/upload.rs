@@ -29,9 +29,6 @@ pub const MAX_TOTAL_BYTES: f64 = 50.0 * 1024.0 * 1024.0;
 /// The File System Access walk and the picker share these rules, so a directory
 /// mounted either way obeys exactly the same limits.
 pub fn admit_size(size: f64) -> Option<String> {
-    if size <= 0.0 {
-        return Some("empty file".to_string());
-    }
     if size > MAX_FILE_BYTES {
         return Some(format!(
             "{:.1} MB is over the per-file limit",
@@ -39,14 +36,6 @@ pub fn admit_size(size: f64) -> Option<String> {
         ));
     }
     None
-}
-
-pub fn admit_text(contents: &Option<String>) -> Option<String> {
-    match contents {
-        None => Some("could not be read as text".to_string()),
-        Some(text) if text.contains('\0') => Some("looks like a binary file".to_string()),
-        Some(_) => None,
-    }
 }
 
 /// Keeps the picker input in the layout but off-screen.
@@ -259,6 +248,11 @@ async fn read_files(files: &[File], mode: Mode) -> Result<Picked, PickError> {
             Mode::Files => file.name(),
             Mode::Directory => relative_path(file),
         };
+        // Below the picked folder, whose own name is the person's choice whatever it is.
+        let inside = path.split_once('/').map_or("", |(_, inside)| inside);
+        if crate::journal::in_hidden_directory(inside) {
+            continue;
+        }
         if picked.files.iter().any(|mounted| mounted.path == path) {
             picked
                 .skipped
@@ -278,14 +272,10 @@ async fn read_files(files: &[File], mode: Mode) -> Result<Picked, PickError> {
             });
         }
 
-        let contents = read_text(file).await;
-        if let Some(reason) = admit_text(&contents) {
-            picked.skipped.push((path, reason));
-            continue;
+        match read_text(file).await {
+            Ok(contents) => picked.files.push(JournalFile::new(path, contents)),
+            Err(reason) => picked.skipped.push((path, reason)),
         }
-        picked
-            .files
-            .push(JournalFile::new(path, contents.expect("admitted")));
     }
 
     if picked.files.is_empty() {
@@ -326,9 +316,13 @@ fn relative_path(file: &File) -> String {
 }
 
 
-/// Read a file as text, or `None` if the browser refuses.
-pub async fn read_text(file: &File) -> Option<String> {
-    // `Blob::text()` is infallible in web-sys; only awaiting it can fail.
-    let value = JsFuture::from(file.text()).await.ok()?;
-    value.as_string()
+/// Read a file as text, or say why it cannot be mounted.
+///
+/// The bytes rather than `Blob::text()`, which never fails: it puts U+FFFD where the file
+/// is not UTF-8, and saving that back would destroy what was there.
+pub async fn read_text(file: &File) -> Result<String, String> {
+    let buffer = JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|_| "could not be read".to_string())?;
+    crate::journal::decode(js_sys::Uint8Array::new(&buffer).to_vec())
 }

@@ -115,8 +115,9 @@ without being told. What is loaded is remembered in IndexedDB and resumed next v
 Reports never change the journal. `upload` and `demo` are read-only. `open` is the
 exception: it keeps the browser's handle, so `edit` and `reconcile` can write back. A browser
 drops write access on reload and returns it only on a gesture, which is what `reopen` is for.
-A save refuses rather than clobbers if the file changed on disk, and `-o` may not write over
-a loaded file. `add` and `import` are refused: they write to the journal they read.
+A save refuses rather than clobbers if the file changed since it was opened, and `-o` may not
+write over a loaded file. Files have to be UTF-8: anything else is skipped, and the message
+says so. `add` and `import` are refused: they write to the journal they read.
 
 A report can be written with `-o FILE`, which lands in the mount and lasts for the visit.
 `download <path>` saves it through the browser.
@@ -308,8 +309,8 @@ role it does not set keeps the built-in colour.
 
 ## Offline and installable
 
-A service worker caches the shell and the 13 MB engine, so a second visit needs no network,
-including running hledger. A web app manifest and a black and white ledger icon make it
+A service worker caches the app and the engine (18.5 MB), so once a first visit has finished
+loading, the next one needs no network, including for running hledger and the bundled plugins. A web app manifest and a black and white ledger icon make it
 installable on a phone home screen, which is where "anywhere" is most useful.
 
 ## Building and running
@@ -318,7 +319,7 @@ installable on a phone home screen, which is where "anywhere" is most useful.
 (MSRV 1.88).
 
 ```sh
-sh scripts/build-hledger-wasm.sh   # once: builds hledger.wasm (~13 MB), needs ghc-wasm
+sh scripts/build-hledger-wasm.sh   # optional: builds the engine yourself, needs ghc-wasm
 . scripts/env.sh                   # puts .tools/bin on PATH, redirects caches
 trunk serve                        # http://127.0.0.1:8080
 trunk build --release              # writes dist/, which is all you deploy
@@ -361,6 +362,18 @@ node scripts/check-host-contract.mjs
 # after the build. Chrome as above.
 node scripts/check-app.mjs
 
+# Writing to an opened folder, in headless Chrome over a folder of the browser's own: a
+# save reaches the file it was opened from and nothing else. Needs dist/ and Chrome as above.
+node scripts/check-open-folder.mjs
+
+# Typing: lines longer than the screen, typing ahead and pasting while a command runs,
+# Ctrl+C, and a prompt that does not wait for the engine. Needs dist/ and Chrome as above.
+node scripts/check-typing.mjs
+
+# A first visit downloads the engine once, and the next works with the server gone. Needs
+# dist/ and Chrome as above.
+node scripts/check-visits.mjs
+
 # The shipped engine, natively, without a browser.
 node scripts/hledger-wasm.mjs path/to/hledger.journal balance --tree
 
@@ -373,17 +386,15 @@ the host and are covered by `cargo test`, and no `web_sys` import can leak into 
 line editor, the quoting rules, the search matcher, the plugins' parsers and the read-only
 rules are all testable without a browser.
 
-CI runs the tests, both lints, both plugin checks, an engine smoke test, and the build.
+CI runs all of these on every pull request, in
+[checks.yml](.github/workflows/checks.yml).
 
 ## Deploying
 
-Pushing to `main` runs [deploy-pages.yml](.github/workflows/deploy-pages.yml): tests, both
-lints, an engine smoke test, `trunk build --release`, a check that the service worker,
-manifest and icons are in `dist/`, and a publish to GitHub Pages. Pushing a `wasm-*` tag
-runs [publish-engine.yml](.github/workflows/publish-engine.yml), which attaches the engine
-to that tag's release. To publish a new engine, build it, update `size` and `sha256` in
-`wasm.lock`, push the tag, and point `url` at the asset it publishes; the header of
-`wasm.lock` has the exact commands.
+Pushing to `main` runs [deploy-pages.yml](.github/workflows/deploy-pages.yml): the same
+checks a pull request gets, then a publish of the `dist/` they were run against to GitHub
+Pages. To publish a new engine, build it, update `size` and `sha256` in `wasm.lock`, run
+`sh scripts/publish-hledger-wasm.sh <tag>`, and set `url` to the asset it prints.
 
 ## Known limitations
 
@@ -394,6 +405,7 @@ to that tag's release. To publish a new engine, build it, update `size` and `sha
 - **Output over 2 MB is truncated**, with a note saying to use `-o out.csv` and then
   `download out.csv`, which writes the whole thing.
 - **Uploads replace rather than accumulate**, capped at 5 MB per file and 50 MB total.
+  Folders whose name starts with a dot, such as `.git`, are not read.
 - **The scrollback comes back after any number of reloads**: what was on screen is
   captured as it is written (colours and all), kept to the last 512 KB, restored above
   the fresh banner every time, and dropped for good by `clear`.
@@ -417,6 +429,7 @@ src/dispatch.rs              what a typed line asks for, decided where it can be
 src/plugins/mod.rs           the plugin contract (pure)
 src/hledger/                 the engine's request and response types, and its bridge
 src/journal.rs               choosing which file is the journal (pure)
+src/loaded.rs                the loaded files, their journal and their folder (pure)
 src/app.rs                   wiring: input, dispatch, and what the terminal shows (wasm)
 hledger-wasm/                the cabal project and stubs used to build hledger for wasm
 scripts/                     build and fetch the engine, run it natively, draw the icons
