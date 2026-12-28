@@ -24,207 +24,212 @@
  */
 
 import { carry, checkpoints, hints, journalAmount, markConflicts, moveRefusal, neighbour, ordered, parseInput, placement, readTransaction, readable, rescale, snapshot, summarize, template, visibleRows } from './reconcile-data.js';
-import { connection, escape, isLight, mix } from './window-kit.js';
-import { defineTheme as aceTheme } from './edit-window.js';
+import { connection, escape, keyRow, look, mix } from './window-kit.js';
+import { FINDER_STYLES, defineTheme as aceTheme, finder, journalMode } from './edit-window.js';
 
 
 /** The page's CSS, apart from the page so a window can take a new theme without a new page. */
 function styles(colors) {
-  const soft = mix(colors.background, colors.dim, 14);
-  const softer = mix(colors.background, colors.dim, 7);
-  // What a cleared line is tinted with. At the same strength as the other tints it measured
-  // 1.13 against the page in dark and 1.18 in light, which is a difference you have to look
-  // for: two hundred cleared rows read as an unmarked list. At this strength it is 1.50 and
-  // 1.48, clearly a different row, while text on it still measures 12 to 1.
-  const cleared = mix(colors.background, colors.dim, 32);
-  return `  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
-  body { margin:0; background:${colors.background}; color:${colors.foreground}; font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif; }
-  main { max-width:1180px; margin:0 auto; padding:20px 24px 40px; }
-  h1 { font-size:18px; font-weight:600; margin:0; }
-  .sub { color:${colors.dim}; margin:2px 0 14px; font-size:13px; }
-  /* The bar stays put while the list scrolls: the next step, the difference and the actions
-     are what the window is for, so they are never out of reach. Two lines, wrapping at 620px. */
-  .bar { position:sticky; top:0; z-index:5; background:${colors.background}; border-bottom:1px solid ${colors.dim}55; padding:8px 0 10px; margin:0 0 12px; }
-  /* One row of fields: the statement's date, its closing balance, and the difference they make.
-     The figures take a row of their own underneath rather than competing with the inputs. */
-  .fields { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:end; }
-  .figures { width:100%; font-size:11px; color:${colors.dim}; }
-  /* On a narrow window the figures would take a row of their own and push the bar past a quarter
-     of the screen, so they go to the difference's tooltip, which carries them anyway. */
-  @media (max-width:760px) { .figures { display:none; } }
-  .figures b { color:${colors.foreground}; font-variant-numeric:tabular-nums; font-weight:600; }
-  .actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; width:100%; }
-  .actions input[type=search] { flex:1 1 150px; min-width:150px; }
-  /* Narrow, the search takes a line to itself and the buttons share the next one, rather than
-     the search shrinking until its placeholder is cut off in the middle of a word. */
-  @media (max-width:760px) { .actions input[type=search] { flex:1 1 100%; } }
-  label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:${colors.dim}; }
-  select { font:inherit; font-size:12px; color:${colors.foreground}; background:${softer}; border:1px solid ${colors.dim}66; border-radius:4px; padding:4px 6px; }
-  input { font:inherit; color:${colors.foreground}; background:${softer}; border:1px solid ${colors.dim}66; border-radius:4px; padding:5px 8px; }
-  input:disabled { opacity:.5; }
-  input:focus-visible, button:focus-visible, tr:focus-visible { outline:2px solid ${colors.accent}; outline-offset:1px; }
+  return `${look(colors)}  main { max-width:1180px; margin:0 auto; padding:20px 24px 96px; }
+  .head { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:end; justify-content:space-between; }
+  .head > div:first-child { flex:1 1 340px; min-width:0; }
+  .options { display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center; font-size:12px; color:var(--dim); }
+  .options label { display:flex; align-items:center; gap:7px; }
+  .options select { font-size:12px; height:28px; padding:2px 6px; }
+  #readonly { margin-top:14px; }
+
+  /* The bar stays put while the list scrolls: the next step, the statement and the difference
+     are what the window is for, so they are never out of reach. */
+  .bar { position:sticky; top:0; z-index:5; background:var(--bg); padding:14px 0 0; margin-bottom:14px; }
+  #next { font-size:14px; margin:0 0 10px; }
+  #next b { font-variant-numeric:tabular-nums; }
+  .statement { display:flex; flex-wrap:wrap; gap:10px 20px; align-items:end; }
+  .statement .field { flex:0 1 190px; }
+  .statement .field:first-child { flex-basis:150px; }
+  .statement .field input { width:100%; font-variant-numeric:tabular-nums; }
+  .figures { display:flex; gap:20px; flex:1 1 auto; }
+  .stat { display:block; font-size:12px; color:var(--dim); white-space:nowrap; }
+  .stat b { display:block; font-size:14px; line-height:32px; height:32px; margin-top:4px; font-weight:500; color:var(--fg); font-variant-numeric:tabular-nums; }
   /* The difference is the number the whole window is for, so it is the loud one. */
-  .difference { text-align:right; }
-  .difference b { font-size:20px; font-variant-numeric:tabular-nums; font-weight:600; }
-  .difference .word { font-size:11px; color:${colors.dim}; text-transform:uppercase; letter-spacing:.04em; }
-  .difference.zero b { color:${colors.accent}; }
-  .difference.zero .word { font-size:13px; text-transform:none; letter-spacing:0; }
-  /* Everything worth knowing that is not the next step, one line each, in one place. */
-  .issues { margin:0 0 10px; }
+  .difference { margin-left:auto; text-align:right; font-size:12px; color:var(--dim); white-space:nowrap; }
+  .difference .word { display:block; }
+  .difference b { display:block; font-size:22px; line-height:32px; margin-top:4px; font-weight:650; color:var(--fg); font-variant-numeric:tabular-nums; }
+  .difference.zero b, .difference.zero .word { color:var(--good); }
+  #finish { height:32px; }
+  /* How far through the lines up to the statement date the ticks are. */
+  .meter { height:3px; margin-top:12px; background:var(--line); border-radius:2px; overflow:hidden; }
+  .meter i { display:block; height:100%; width:0; background:var(--accent); transition:width .2s; }
+  .meter.full i { background:var(--good); }
+
+  .issues { display:grid; gap:6px; margin:0 0 14px; }
   .issues:not(:has(p)) { display:none; }
-  .note, .hints p { font-size:13px; margin:2px 0; padding-left:8px; border-left:2px solid ${colors.dim}66; }
-  .hints p { border-left-color:${colors.accent}; cursor:default; }
-  .hints button { margin-left:8px; padding:1px 8px; font-size:12px; }
-  /* Said once, where it cannot be missed, with the one thing that fixes it. */
-  .banner { font-size:13px; margin:0 0 12px; padding:6px 10px; border:1px solid ${colors.dim}66; border-radius:4px; }
-  .options { display:flex; flex-wrap:wrap; gap:18px; align-items:center; margin:-4px 0 12px; font-size:12px; color:${colors.dim}; }
-  .options label { flex-direction:row; align-items:center; gap:6px; }
+  .issues p { font-size:13px; padding:6px 12px; border-left:3px solid var(--edge); background:var(--soft); border-radius:6px; margin:0 0 4px; overflow-wrap:anywhere; }
+  .hints p { border-left-color:var(--accent); }
+  .hints p[data-id] { cursor:pointer; }
+  .hints p[data-id]:hover { background:var(--raised); }
+  .issues button { margin-left:8px; padding:0 9px; font-size:12px; }
+
+  .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 6px; }
+  .toolbar input { flex:1 1 200px; }
+  .hidden-note { color:var(--dim); font-size:12px; margin:10px 0 4px; }
+  .hidden-note:empty { display:none; }
+  .hidden-note button { margin-left:8px; font-size:12px; }
+
+  /* Wider than the window, the table scrolls rather than losing its last columns. */
+  .table { overflow-x:auto; }
   /* Off, the columns for checking line by line are not drawn at all; their cells stay, so a
      column is the same column either way. */
   table:not(.lines) .line { display:none; }
-  .tools { display:flex; gap:10px; align-items:center; margin:12px 0 6px; flex-wrap:wrap; }
-  .tools input[type=search] { flex:1; min-width:180px; }
-  .count { font-weight:400; opacity:.75; }
-  button { font:inherit; color:${colors.foreground}; background:${soft}; border:1px solid ${colors.dim}66; border-radius:4px; padding:5px 12px; cursor:pointer; }
-  button.primary { background:${colors.accent}; color:${colors.background}; border-color:${colors.accent}; font-weight:600; }
-  button:disabled { opacity:.45; cursor:not-allowed; }
-  /* The edit control sits beside the description rather than in a column of its own. A whole
-     column for one small control cost width on every row, and on a narrow window that width is
-     what pushed the difference off the screen. It is a word, quiet until it is wanted. */
-  button.edit { background:none; border:none; padding:0; margin-left:4px; color:${colors.dim};
-    cursor:pointer; font-size:11px; vertical-align:1px; }
-  button.edit:hover, button.edit:focus-visible { color:${colors.foreground}; text-decoration:underline; }
-  /* The restore link beside a deleted posting keeps the word, since it is not an icon. */
-  button.icon { background:none; border:none; padding:0 2px; color:${colors.dim}; font-size:11px; white-space:nowrap; }
-  button.icon:hover { color:${colors.foreground}; text-decoration:underline; }
-  /* Narrow, the table is wider than the window: let it scroll rather than cutting the
-     last columns off, which is where the edit button and the difference live. */
-  .table { overflow-x:auto; }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
-  th { text-align:left; color:${colors.dim}; font-weight:400; border-bottom:1px solid ${colors.dim}55; padding:4px 6px; position:sticky; top:0; background:${colors.background}; z-index:1; }
-  td { padding:4px 6px; border-bottom:1px solid ${colors.dim}22; vertical-align:top; }
+  td { vertical-align:top; padding:8px; }
+  td.n, th.n, td.date, th.date { white-space:nowrap; }
+  td.date, th.date { width:1%; }
+  th.date { padding-left:36px; }
+  @media (max-width:760px) { th.n { white-space:normal; } }
   /* Where the day changes, a heavier rule than the hairline between postings. Drawn on the cells
      rather than the row, since a table row's own border does not paint in border-collapse mode. */
-  tr.day td { border-top:2px solid ${colors.dim}88; }
-  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
-  /* Values stay on one line whatever happens. A header wraps only where there is no room for
-     it on one, because there naming the commodity in it costs a line rather than a column and
-     a wrapped header over a wide window just reads worse. */
-  td.n { white-space:nowrap; }
-  th.n { white-space:nowrap; }
-  @media (max-width:760px) { th.n { white-space:normal; } }
-  td.tick { width:24px; text-align:center; }
-  /* A date on two lines costs a row twice the height and reads worse. */
-  td.date, th.date { white-space:nowrap; width:1%; }
-  /* An optional column of boxes should not outshine the postings themselves, but an empty
-     box with no background and no border leaves a column of nothing, which reads as broken
-     rather than as quiet. It is a visible field that stays out of the way, and the row under
-     the pointer or the cursor sharpens it. */
-  td.expect input { width:110px; text-align:right; padding:2px 6px; font-variant-numeric:tabular-nums;
-    background:${softer}; border-color:${colors.dim}55; }
-  tr:hover td.expect input, td.expect input:hover, td.expect input:focus { background:${softer}; border-color:${colors.dim}aa; }
-  td.delta.off { color:${colors.accent}; font-weight:600; }
-  td.delta.ok { color:${colors.dim}; }
-  tr { cursor:pointer; }
-  /* Cleared is the tint rather than a word: with two hundred and eighty-nine of them in view,
-     a word on every row is the noisy half, and the tint plus the lines being hidden until asked
-     for already say which are done. The state is still on the row for a screen reader. */
-  tr.on td { background:${cleared}; }
-  /* The state of the line, in a word. Small and dim so a long list of cleared lines stays
-     calm; the word itself, not the colour, is what says which is which. */
-  .state { font-size:10px; text-transform:uppercase; letter-spacing:.04em; color:${colors.dim}; margin-right:6px; }
-  .state.pending { color:${colors.accent}; }
-  .state.foreign { border-bottom:1px dotted ${colors.dim}; }
-  td.foreign { color:${colors.dim}; }
-  /* Named for what it is rather than for the cell it sits in: the cell has the date name too,
-     and a rule for the button was taking the cell's own borders with it. */
-  .date-btn, .insert { background:none; border:none; padding:0; color:inherit; font:inherit; cursor:pointer; }
-  .date-btn { text-decoration:underline dotted ${colors.dim}; text-underline-offset:3px; }
-  .date-btn:hover, .insert:hover { color:${colors.accent}; }
-  .insert { color:${colors.dim}; margin-left:6px; font-weight:600; opacity:0; }
-  tr:hover .insert, tr:focus-within .insert, .insert:focus-visible { opacity:1; }
+  tr.day td { border-top:2px solid var(--edge); }
+  tr[data-id] { cursor:pointer; scroll-margin:150px 0 72px; }
+  tr[data-id]:hover td { background:var(--soft); }
+  tr[data-id]:focus-visible { outline-offset:-2px; }
+  tr.on td, tr.on:hover td { background:${mix(colors.background, colors.dim, 20)}; }
+  tr.hinted td, tr.hinted:hover td { background:var(--glow); }
+  /* Where the statement and the journal part: one bar at the start of the row, not one per cell. */
+  tr.first td:first-child { box-shadow:inset 3px 0 0 var(--accent); }
+  tr.later td { opacity:.5; }
+  tr.later { cursor:default; }
+
+  /* The row is the checkbox; this draws it. */
+  .box { display:inline-block; width:16px; height:16px; margin-right:12px; vertical-align:-3px; border:1.5px solid var(--dim); border-radius:5px; background:var(--bg); }
+  tr:hover .box { border-color:var(--accent); }
+  tr.on .box { background:var(--accent); border-color:var(--accent); }
+  tr.on .box::after { content:''; display:block; width:4px; height:8px; margin:1px 0 0 4px; border:solid var(--on-accent); border-width:0 2px 2px 0; transform:rotate(45deg); }
+  tr.later .box { border-style:dashed; }
+  tr.writing .box { animation:beat 1s ease-in-out infinite; }
+  @keyframes beat { 50% { opacity:.35; } }
+
+  .against { color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
+  .state, .badge { display:inline-block; font-size:11px; line-height:16px; padding:0 6px; border-radius:5px; background:var(--raised); color:var(--dim); }
+  .state { margin-right:7px; }
+  .state.pending, .badge { background:var(--glow); color:var(--accent); }
+  .badge { margin-left:7px; }
+  td.foreign { color:var(--dim); }
+  td.expect { padding:4px 8px; }
+  td.expect input { width:120px; height:28px; text-align:right; font-variant-numeric:tabular-nums; }
+  td.delta.off { color:var(--accent); font-weight:600; }
+  td.delta.ok { color:var(--good); }
+
+  /* A row's own controls wait until the row is under the pointer or has the focus. */
+  .date-btn, .insert, .order, button.edit { background:none; border:none; border-radius:4px; padding:0 3px; min-height:0; font-size:inherit; line-height:inherit; color:inherit; }
+  .date-btn { padding:0; font-variant-numeric:tabular-nums; }
+  .date-btn:hover:not(:disabled), .date-btn:focus-visible { background:none; text-decoration:underline; text-decoration-color:var(--accent); text-underline-offset:3px; }
+  .insert, .order, button.edit { color:var(--dim); opacity:0; }
+  .insert { margin-left:6px; font-weight:600; }
+  .order { font-size:10px; padding:0 2px; }
+  button.edit { font-size:12px; margin-left:4px; }
+  .insert:hover:not(:disabled), .order:hover:not(:disabled), button.edit:hover:not(:disabled) { color:var(--fg); }
+  tr:hover :is(.insert, .order, .edit), tr:focus-within :is(.insert, .order, .edit), :is(.insert, .order, .edit):focus-visible { opacity:1; }
   /* Nothing hovers on a touch screen, so a control that only appears on hover is a control
      that does not exist there. */
-  @media (hover: none) { .insert { opacity:1; } }
-  /* An explicit width and colour: a date input sized by the browser can collapse to nothing
-     in some engines, and a date field you cannot see is worse than no editor at all. */
-  .date-input { font:inherit; padding:1px 4px; width:10em; box-sizing:border-box; color:${colors.foreground}; }
-  tr.hinted td { box-shadow:inset 0 0 0 9999px ${mix(colors.background, colors.accent, 14)}; }
-  /* Where the statement and the journal part: one bar at the start of the row, not one per cell. */
-  tr.first td:first-child { box-shadow:inset 3px 0 0 ${colors.accent}; }
-  tr.later td { opacity:.45; }
-  tr.editor td { background:${softer}; cursor:default; }
-  .editing textarea { display:block; width:100%; box-sizing:border-box; font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;
-    color:${colors.foreground}; background:${colors.background}; border:1px solid ${colors.dim}66; border-radius:4px; padding:6px 8px; resize:vertical; tab-size:4; }
-  .editing .buttons { display:flex; gap:8px; align-items:center; margin-top:6px; flex-wrap:wrap; }
-  .editing .reading { color:${colors.foreground}; font-size:12px; margin:6px 0 0; }
-  .against { color:${colors.dim}; }
-  /* That the row is new or has been edited, set apart from the edit control. */
-  .badge { color:${colors.accent}; font-size:10px; margin-left:6px; text-transform:uppercase; letter-spacing:.04em; }
-  .muted { color:${colors.dim}; font-size:11px; }
-  .preview { margin:14px 0; padding:10px 12px; border:1px solid ${colors.dim}66; border-radius:6px; }
-  .preview pre { margin:6px 0; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; white-space:pre-wrap; }
-  .preview .del { color:${colors.dim}; text-decoration:line-through; }
-  .preview .add { color:${colors.accent}; }
-  #status { font-size:13px; margin:8px 0; min-height:1.5em; }
-  #status.error { color:${colors.accent}; }
-  .keys { color:${colors.dim}; font-size:12px; margin-top:16px; }
-  /* The one line that says what to do next. It changes as the work moves on. */
-  #next { font-size:13px; margin:0 0 12px; padding:8px 10px; border-left:2px solid ${colors.accent}; background:${softer}; }
-  #next b { font-weight:600; }
-  /* What is hidden, and the way to see it. Quiet, but always there when something is hidden. */
-  .hidden-note { color:${colors.dim}; font-size:12px; margin:0 0 6px; min-height:0; }
-  .hidden-note:empty { display:none; }
-  .hidden-note button { background:none; border:none; padding:0; margin-left:6px; color:${colors.foreground};
-    font:inherit; text-decoration:underline; cursor:pointer; }
-  /* While a change is being written, its row says so, quietly. */
-  tr.writing td { opacity:.6; }
-  tr.writing td.date::after { content:' writing'; font-size:10px; color:${colors.accent}; }
-  #status button { margin-left:8px; padding:1px 8px; font-size:12px; }
-  #status.busy::before { content:''; display:inline-block; width:8px; height:8px; margin-right:6px; border-radius:50%;
-    background:${colors.accent}; animation:pulse 1s ease-in-out infinite; vertical-align:1px; }
-  @keyframes pulse { 50% { opacity:.25; } }
-  /* Up and down within a day: two small arrows beside the date, there when the row is. */
-  .order { background:none; border:none; padding:0 1px; color:${colors.dim}; font:inherit; font-size:11px; cursor:pointer; opacity:0; }
-  tr:hover .order, tr:focus-within .order, .order:focus-visible { opacity:1; }
-  .order:hover { color:${colors.accent}; }
-  @media (hover: none) { .order { opacity:1; } }
-  /* The editor beside the whole file it is in, so the lines around it are in view. */
-  .split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.2fr); gap:12px; align-items:start; }
+  @media (hover: none) { .insert, .order, button.edit { opacity:1; } }
+  /* An explicit width: a date input sized by the browser can collapse to nothing in some
+     engines, and a date field you cannot see is worse than no editor at all. */
+  .date-input { width:10em; }
+  input.date-input { height:24px; padding:0 4px; }
+
+  /* A transaction being edited, beside the whole file it is in. */
+  tr.editor td { background:var(--soft); padding:12px 8px; }
+  .split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.2fr); gap:14px; align-items:start; }
   @media (max-width:760px) { .split { grid-template-columns:minmax(0, 1fr); } }
-  .file-view { border:1px solid ${colors.dim}55; border-radius:4px; background:${colors.background}; }
-  .file-view .where { font-size:11px; color:${colors.dim}; padding:3px 8px; border-bottom:1px solid ${colors.dim}33; }
-  .file-view .scroll { height:300px; overflow:auto; overflow-anchor:none; position:relative; font:12px/18px ui-monospace,Menlo,Consolas,monospace; }
+  .editing textarea { display:block; width:100%; font:13px/1.55 var(--mono); background:var(--bg); padding:8px 10px; resize:vertical; tab-size:4; }
+  .editing .buttons { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  .editing .reading { font-size:12px; margin:8px 0 0; }
+  .muted { color:var(--dim); font-size:12px; }
+  .file-view { border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow:hidden; }
+  .file-view .where { font-size:12px; color:var(--dim); padding:5px 10px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+  .file-view .scroll { height:300px; overflow:auto; overflow-anchor:none; position:relative; font:12px/18px var(--mono); }
   .file-view .lines { position:absolute; left:0; right:0; white-space:pre; }
-  .file-view .ln { display:inline-block; min-width:5ch; padding-right:10px; text-align:right; color:${colors.dim}; user-select:none; }
+  .file-view .ln { display:inline-block; min-width:5ch; padding-right:10px; text-align:right; color:var(--dim); user-select:none; }
   .file-view .hl { background:${mix(colors.background, colors.accent, 22)}; }
-  .file-view .here { box-shadow:inset 0 2px 0 ${colors.accent}; }
-  /* Finding a transaction booked to another account. */
-  .find { margin:0 0 12px; padding:10px 12px; border:1px solid ${colors.dim}66; border-radius:6px; }
-  .find .fields { margin-bottom:8px; }
-  .find .found { list-style:none; margin:0; padding:0; max-height:420px; overflow:auto; }
-  .find .found li { padding:6px 4px; border-bottom:1px solid ${colors.dim}22; cursor:pointer; }
-  .find .found li.chosen { background:${softer}; }
-  .find .found .why { color:${colors.dim}; font-size:11px; margin-left:6px; }
-  .find .found .posting { font-size:12px; margin:2px 0 0 12px; display:flex; gap:8px; align-items:baseline; }
-  .find .found .posting button { padding:1px 8px; font-size:11px; }
-  .find .found .posting .amount { color:${colors.dim}; font-variant-numeric:tabular-nums; }
-  /* The file itself, editable, as hledger-ui opens an editor on it: the whole journal, at the
-     transaction, with a search. It lives outside the table so redrawing the list never touches it. */
-  .file-editor { margin:0 0 12px; border:1px solid ${colors.dim}66; border-radius:6px; overflow:hidden; }
-  .file-editor .top { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:6px 8px; border-bottom:1px solid ${colors.dim}44; }
-  .file-editor .top .path { font-weight:600; font-size:13px; margin-right:auto; }
-  .file-editor .top input[type=search] { width:220px; padding:3px 8px; }
-  .file-editor .top .count { font-size:12px; color:${colors.dim}; min-width:5em; }
-  .file-editor .top button { padding:3px 10px; font-size:12px; }
-  .file-editor .ace { height:min(62vh, 640px); font-size:13px; }
-  .file-editor .bottom { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; padding:6px 8px; border-top:1px solid ${colors.dim}44; font-size:12px; }
-  .file-editor .bottom #fe-reading { color:${colors.foreground}; flex:1 1 300px; }
-  .file-editor .bottom #fe-said { color:${colors.accent}; flex:1 1 100%; }
-  .file-editor .bottom #fe-said:empty { display:none; }
-  .fe-target { position:absolute; background:${mix(colors.background, colors.accent, 20)}; }
-  .ace_marker-layer .ace_selected-word { border:1px solid ${colors.accent}88; }
-  .preview .conflicts p { border-left:2px solid ${colors.accent}; padding-left:8px; margin:2px 0; font-size:13px; }
+  .file-view .here { box-shadow:inset 0 2px 0 var(--accent); }
+
+  /* What opens over the list: finding a transaction, the file itself, and what Finish writes. */
+  .panel { margin:0 0 16px; scroll-margin:150px 0 72px; border:1px solid var(--edge); border-radius:12px; background:var(--bg); overflow:hidden; }
+  .find, .preview { padding:14px 16px; }
+  .panel h2 { font-size:15px; font-weight:650; margin:0 0 10px; }
+  .find .fields { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:end; margin-bottom:12px; }
+  .find .fields .field { flex:1 1 170px; }
+  .find .fields .buttons { display:flex; gap:8px; }
+  .find .found { list-style:none; margin:8px 0 0; padding:0; max-height:420px; overflow:auto; }
+  .find .found li { padding:8px 10px; border-radius:8px; cursor:pointer; }
+  .find .found li:hover { background:var(--soft); }
+  .find .found li.chosen { background:var(--raised); }
+  .find .found li:focus-visible { outline-offset:-2px; }
+  .find .found .why { color:var(--dim); font-size:12px; margin-left:8px; }
+  .find .found .posting { font-size:12px; margin-top:4px; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; }
+  .find .found .posting .amount { color:var(--dim); font-variant-numeric:tabular-nums; margin-right:auto; }
+  .find .found .posting button { padding:1px 9px; font-size:12px; }
+
+  .file-editor .top, .file-editor .bottom { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:center; padding:10px 14px; }
+  .file-editor .top { border-bottom:1px solid var(--line); }
+  .file-editor .path { font-weight:650; margin-right:auto; overflow-wrap:anywhere; }
+${FINDER_STYLES}
+  .file-editor .ace { height:min(56vh, 640px); font-size:13px; font-family:var(--mono); }
+  .file-editor .bottom { border-top:1px solid var(--line); font-size:12px; }
+  .file-editor #fe-reading { flex:1 1 300px; }
+  .file-editor #fe-said { flex:1 1 100%; color:var(--bad); }
+  .file-editor #fe-said:empty { display:none; }
+  /* With the file open the file is the work: the bar scrolls away, and what is said comes in at
+     the top, clear of the buttons under the text. */
+  body:has(#file-editor:not([hidden])) .bar { position:static; }
+  body:has(#file-editor:not([hidden])) .toast { top:18px; bottom:auto; }
+  .fe-target { position:absolute; background:${mix(colors.background, colors.accent, 14)}; }
+
+  .preview p { font-size:13px; margin:6px 0; }
+  .preview pre { margin:8px 0; padding:10px 12px; font:12px/1.55 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; background:var(--soft); border-radius:8px; }
+  .preview .del { color:var(--dim); text-decoration:line-through; }
+  .preview .add { color:var(--good); }
+  .preview .marks { color:var(--dim); }
+  .preview .conflicts p { border-left:3px solid var(--accent); padding-left:10px; }
+  .preview .tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px; }
+
+  #status button { margin-left:10px; padding:0 9px; font-size:12px; }
+  .keys { margin-top:20px; }
+  .empty { color:var(--dim); text-align:center; padding:28px 8px; }
+
+  @media (max-width:900px) { .figures { display:none; } }
+  /* A phone has no room for columns, so each line is two rows of text with its amounts at the
+     right, and the bar keeps only what is typed and what it comes to. */
+  @media (max-width:560px) {
+    main { padding:16px 16px 96px; }
+    .head + .sub { margin-top:10px; }
+    .bar { padding-bottom:0; }
+    #next { font-size:13px; margin-bottom:8px; }
+    .statement { gap:8px 12px; }
+    .statement .field, .statement .field:first-child { flex:1 1 40%; }
+    .difference { margin:0; flex:1 1 auto; text-align:left; }
+    .difference:empty { display:none; }
+    .difference b { font-size:18px; line-height:22px; margin:0; }
+    #finish { margin-left:auto; }
+    .toolbar input { flex-basis:100%; }
+    .toolbar button { flex:1 1 auto; }
+    table, tbody { display:block; }
+    thead { display:none; }
+    tr[data-id] { display:grid; grid-template-columns:28px 1fr auto; padding:10px 6px; border-bottom:1px solid var(--line); position:relative; }
+    tr[data-id].day { border-top:2px solid var(--edge); }
+    tr[data-id] td, tr.day td { display:block; padding:0; border:none; width:auto; }
+    tr.on, tr.on td, tr.on:hover td { background:${mix(colors.background, colors.dim, 20)}; }
+    tr.hinted, tr.hinted td, tr.hinted:hover td { background:var(--glow); }
+    td.date { grid-area:2 / 2; font-size:12px; color:var(--dim); }
+    td.date .box { position:absolute; left:6px; top:13px; }
+    td.what { grid-area:1 / 2; padding-right:10px !important; }
+    td.amount { grid-area:1 / 3; font-weight:600; }
+    td.running { grid-area:2 / 3; font-size:12px; color:var(--dim); }
+    table.lines td.line { display:block; margin-top:6px; }
+    table.lines td.expect { grid-area:3 / 2; text-align:left; }
+    table.lines td.delta { grid-area:3 / 3; align-self:center; }
+    tr.editor, tr.editor td { display:block; }
+    tr.editor td:first-child { display:none; }
+  }
 `;
 }
 
@@ -234,68 +239,71 @@ export function page({ data, colors, files, accounts = [], statementDate, statem
   const writable = files.some((file) => file.writable);
   const locked = files.filter((file) => !file.writable).map((file) => file.path).join(', ');
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>hledger: reconcile ${escape(data.account)}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>hledger: reconcile ${escape(data.account)}</title>
 <style id="look">
 ${styles(colors)}</style></head>
 <body><main>
-  <button class="edit" id="accounts-link" title="which accounts need reconciling">← all accounts</button>
-  <h1>reconcile ${escape(data.account)}</h1>
-  <p class="sub" id="sub"></p>
-  ${writable ? '' : `<p class="banner" id="readonly">Read-only: ${escape(locked)} did not come from an opened folder, so nothing here can be saved. Run <b>open</b> in the terminal to edit it.</p>`}
-  <div class="options">
-    <label title="where the cleared mark is written in the journal">Mark as cleared<select id="style">
-      <option value="posting"${style === 'posting' ? ' selected' : ''}>this account's line</option>
-      <option value="transaction"${style === 'transaction' ? ' selected' : ''}>the whole transaction</option>
-    </select></label>
-    <label title="type the statement's balance after each line to find where they part; matching lines are asserted when you finish"><input type="checkbox" id="lines"${lines ? ' checked' : ''}>Check line by line</label>
-  </div>
-  <div class="bar" id="bar">
-    <p id="next"></p>
-    <div class="fields">
-      <label>Statement date<input type="date" id="date" value="${escape(statementDate || '')}"></label>
-      <label>Closing balance<input type="text" id="balance" inputmode="decimal" placeholder="as the statement says it" value="${escape(statementBalance || '')}" autocomplete="off"></label>
-      <span class="difference" id="difference"></span>
-      <span class="figures" id="figures"></span>
-      <span class="actions">
-        <input type="search" id="search" placeholder="search (/)" aria-label="search descriptions, accounts and amounts">
-        <button id="add" title="add a transaction this account is in, placed by its date (n); i inserts after the line with the cursor">Add a transaction</button>
-        <button id="all" title="tick every line shown, up to the statement date (a)">Tick all</button>
-        <button id="find-open" title="look for a transaction booked to another account, by amount, date or payee (f)">Find a transaction</button>
-        <button id="finish" class="primary" disabled>${writable ? 'Finish: assert balance' : 'Show the assertion'}</button>
-      </span>
+  <div class="head">
+    <div><button class="back" id="accounts-link" title="which accounts need reconciling">← all accounts</button>
+    <h1>${escape(data.account)}</h1></div>
+    <div class="options">
+      <label title="where the cleared mark is written in the journal">Mark as cleared<select id="style">
+        <option value="posting"${style === 'posting' ? ' selected' : ''}>this account's line</option>
+        <option value="transaction"${style === 'transaction' ? ' selected' : ''}>the whole transaction</option>
+      </select></label>
+      <label title="type the statement's balance after each line to find where they part; matching lines are asserted when you finish"><input type="checkbox" id="lines"${lines ? ' checked' : ''}>Check line by line</label>
     </div>
   </div>
+  <p class="sub" id="sub"></p>
+  ${writable ? '' : `<p class="notice" id="readonly">Read-only: ${escape(locked)} did not come from an opened folder, so nothing here can be saved. Run <b>open</b> in the terminal to edit it.</p>`}
+  <div class="bar" id="bar">
+    <p id="next"></p>
+    <div class="statement">
+      <label class="field">Statement date<input type="date" id="date" value="${escape(statementDate || '')}"></label>
+      <label class="field">Closing balance<input type="text" id="balance" inputmode="decimal" placeholder="as printed" value="${escape(statementBalance || '')}" autocomplete="off"></label>
+      <span class="figures" id="figures"></span>
+      <span class="difference" id="difference"></span>
+      <button id="finish" class="primary" disabled>${writable ? 'Finish' : 'Show the assertion'}</button>
+    </div>
+    <div class="meter" id="meter" role="img"><i></i></div>
+  </div>
   <div class="issues"><div id="notes"></div><div class="hints" id="hints"></div></div>
-  <div id="status" role="status" aria-live="polite"></div>
-  <section class="find" id="find" hidden aria-label="find a transaction booked to another account">
+  <section class="find panel" id="find" hidden aria-label="find a transaction booked to another account">
+    <h2>Find a transaction under another account</h2>
     <div class="fields">
-      <label>Amount<input type="text" id="find-amount" inputmode="decimal" autocomplete="off" placeholder="as the statement says it"></label>
-      <label>Near the date<input type="date" id="find-date"></label>
-      <label>Payee or description<input type="text" id="find-words" autocomplete="off" placeholder="words from it"></label>
-      <span class="actions" style="width:auto"><button id="find-go" class="primary">Search</button><button id="find-close">Close</button></span>
+      <label class="field">Amount<input type="text" id="find-amount" inputmode="decimal" autocomplete="off" placeholder="as printed"></label>
+      <label class="field">Near the date<input type="date" id="find-date"></label>
+      <label class="field">Payee or description<input type="text" id="find-words" autocomplete="off" placeholder="words from it"></label>
+      <span class="buttons"><button id="find-go" class="primary">Search</button><button id="find-close">Close</button></span>
     </div>
     <div class="split"><div><p class="muted" id="find-said">Transactions under other accounts with this amount (either sign), near this date, or with these words. Moving a posting changes its account in place: nothing is copied.</p><ul class="found" id="found"></ul></div><div class="file-view" id="find-file" hidden></div></div>
   </section>
-  <section class="file-editor" id="file-editor" hidden aria-label="the journal file, editable">
+  <section class="file-editor panel" id="file-editor" hidden aria-label="the journal file, editable">
     <div class="top"><span class="path" id="fe-path"></span>
-      <input type="search" id="fe-search" placeholder="search the file (Ctrl+F)" aria-label="search the file" autocomplete="off">
-      <span class="count" id="fe-count"></span>
-      <button id="fe-prev" title="previous match (Shift+Enter)">↑</button><button id="fe-next" title="next match (Enter)">↓</button>
+      <span class="find-box"><input type="search" id="fe-search" placeholder="Find  Ctrl+F" aria-label="search the file" autocomplete="off"><span class="count" id="fe-count"></span>
+      <button class="quiet" id="fe-prev" title="previous match (Shift+Enter)" aria-label="previous match">↑</button><button class="quiet" id="fe-next" title="next match (Enter)" aria-label="next match">↓</button></span>
       <button id="fe-back" title="back to the transaction this was opened on">Back to it</button>
     </div>
     <div class="ace" id="fe-ace"></div>
     <div class="bottom"><span id="fe-reading"></span>
-      <button class="primary" id="fe-write" title="write the file, and hledger checks it (Ctrl+S or Ctrl+Enter)">Write it</button>
       <button id="fe-reload" hidden title="take the file as it is on disk now; what is typed here is lost">Reload from disk</button>
       <button id="fe-cancel">Cancel</button>
-      <span class="muted">Ctrl+S writes the whole file, and hledger checks it; anything can be edited, here as in any editor.</span>
+      <button class="primary" id="fe-write" title="write the file, and hledger checks it (Ctrl+S or Ctrl+Enter)">Write it</button>
       <span id="fe-said" role="status"></span></div>
   </section>
-  <div id="preview" class="preview" hidden></div>
+  <div id="preview" class="preview panel" hidden></div>
   <datalist id="accounts">${accounts.map((name) => `<option value="${escape(name)}">`).join('')}</datalist>
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Search  /" aria-label="search descriptions, accounts and amounts" autocomplete="off">
+    <button id="add" title="add a transaction this account is in, placed by its date (n); i inserts after the line with the cursor">Add a transaction</button>
+    <button id="find-open" title="look for a transaction booked to another account, by amount, date or payee (f)">Find a transaction</button>
+    <button id="all" title="tick every line shown, up to the statement date (a)">Tick all</button>
+  </div>
   <p class="hidden-note" id="hidden"></p>
   <div class="table"><table id="table" class="${lines ? 'lines' : ''}"><thead><tr><th class="date">Date</th><th>Description</th><th class="n">Amount${data.commodity ? ` (${escape(data.commodity)})` : ''}</th><th class="n">Running balance${data.commodity ? ` (${escape(data.commodity)})` : ''}</th><th class="n line" title="the balance your statement shows after this line">Statement balance</th><th class="n line">Difference</th></tr></thead><tbody id="rows"></tbody></table></div>
-  <p class="keys">Space tick · e edit · n new · i insert · d change date · Shift+↑↓ order in the day · Alt+↑↓ next day · f find · ${writable ? 'u undo · ' : ''}a tick all · / search</p>
+  <p class="empty" id="empty" hidden></p>
+  <p class="keys">${keyRow([['↑ ↓', 'move'], ['Space', 'tick'], ['e', 'edit'], ['n', 'new'], ['i', 'insert'], ['d', 'change date'], ['Shift+↑↓', 'order in the day'], ['Alt+↑↓', 'next day'], ['f', 'find'], ...(writable ? [['u', 'undo']] : []), ['a', 'tick all'], ['/', 'search']])}</p>
+  <div class="toast" id="status" role="status" aria-live="polite"></div>
 </main>
 <script type="application/json" id="reconcile-data">${payload}</script>
 <script type="module">import { mount } from ${JSON.stringify(module)}; mount();</script>
@@ -423,7 +431,7 @@ export function mount(root = document) {
 
   function say(message, error = false, { busy: working = false, undo = false } = {}) {
     $('status').textContent = message || '';
-    $('status').className = `${error ? 'error' : ''}${working ? ' busy' : ''}`.trim();
+    $('status').className = `toast${error ? ' error' : ''}${working ? ' busy' : ''}`;
     if (undo && undoable && writable) {
       const button = root.createElement('button');
       button.id = 'undo';
@@ -436,9 +444,14 @@ export function mount(root = document) {
   function drawSums() {
     const now = sums();
     const { balance, date } = statement();
-    // Two figures in small text, so the line stays slim: where the account started, and where
-    // the ticked lines take it by the statement date.
-    $('figures').innerHTML = `opening <b>${escape(money(now.opening))}</b> · cleared to ${escape(date || 'the statement date')} <b>${escape(money(now.expected))}</b>`;
+    // Read across, the bar is the sum: opening and what is ticked, against the statement.
+    const stat = (word, value) => `<span class="stat">${escape(word)} <b>${escape(value)}</b></span>`;
+    $('figures').innerHTML = `${stat('Opening', money(now.opening))}${stat(`Cleared to ${date || 'the statement date'}`, money(now.expected))}`;
+    const count = now.tickedCount + now.outstanding.length;
+    $('meter').firstElementChild.style.width = `${count ? (100 * now.tickedCount) / count : 0}%`;
+    $('meter').classList.toggle('full', count > 0 && !now.outstanding.length);
+    $('meter').title = `${now.tickedCount} of ${count} lines ticked`;
+    $('meter').setAttribute('aria-label', $('meter').title);
     const zero = now.difference === 0;
     $('difference').className = `difference${zero ? ' zero' : ''}`;
     // Nothing typed yet says nothing here at all: a dash in the place where the number will be
@@ -446,8 +459,8 @@ export function mount(root = document) {
     $('difference').innerHTML = now.difference == null
       ? ''
       : zero
-        ? `<b>${escape(money(now.difference))}</b> <span class="word">matches</span>`
-        : `<span class="word">difference</span> <b>${escape(money(now.difference))}</b>`;
+        ? `<span class="word">✓ Matches</span> <b>${escape(money(now.difference))}</b>`
+        : `<span class="word">Difference</span> <b>${escape(money(now.difference))}</b>`;
     $('difference').title = `opening ${money(now.opening)}, plus the ${now.tickedCount} ticked line${now.tickedCount === 1 ? '' : 's'} to ${date || 'the statement date'}, gives ${money(now.expected)}; the statement says ${balance == null ? 'nothing yet' : money(balance)}`;
 
     // One line each. The next step is not repeated here, and nothing here is said twice.
@@ -469,7 +482,7 @@ export function mount(root = document) {
     }
     const restores = Object.entries(edits).filter(([, edit]) => !edit.text.trim()).map(([id]) => {
       const row = state.data.rows.find((entry) => entry.id === id);
-      return `<p class="note">Deleted: ${escape(row.date)} ${escape(row.description)} ${escape(money(row.amount))} <button class="icon" data-restore="${escape(id)}">restore</button></p>`;
+      return `<p class="note">Deleted: ${escape(row.date)} ${escape(row.description)} ${escape(money(row.amount))} <button data-restore="${escape(id)}">restore</button></p>`;
     });
     $('notes').innerHTML = notes.map((text) => `<p class="note">${escape(text)}</p>`).join('') + restores.join('');
 
@@ -539,14 +552,14 @@ export function mount(root = document) {
     if (!hideCleared) {
       const cleared = clearedAtOpen.size;
       $('hidden').innerHTML = cleared
-        ? `Showing the ${cleared} posting${cleared === 1 ? '' : 's'} that were already cleared<button data-toggle-hidden="1">hide them</button>`
+        ? `Showing the ${cleared} posting${cleared === 1 ? '' : 's'} that were already cleared<button class="link" data-toggle-hidden="1">hide them</button>`
         : '';
       return;
     }
     if (!view.hidden.length) { $('hidden').innerHTML = ''; return; }
     const count = view.hidden.length;
     const when = view.hiddenFrom === view.hiddenTo ? view.hiddenFrom : `${view.hiddenFrom} to ${view.hiddenTo}`;
-    $('hidden').innerHTML = `${count} cleared posting${count === 1 ? '' : 's'} hidden, ${escape(when)}<button data-toggle-hidden="1">show them</button>`;
+    $('hidden').innerHTML = `${count} cleared posting${count === 1 ? '' : 's'} hidden, ${escape(when)}<button class="link" data-toggle-hidden="1">show them</button>`;
   }
 
   function rowHtml(row, later, newDay = false, all = []) {
@@ -579,9 +592,9 @@ export function mount(root = document) {
     }
     const classes = [on ? 'on' : '', later ? 'later' : '', newDay ? 'day' : '', writingIds.has(row.id) ? 'writing' : ''].filter(Boolean).join(' ');
     return `<tr data-id="${escape(row.id)}" tabindex="-1" role="checkbox" aria-checked="${on}"${writingIds.has(row.id) ? ' aria-busy="true"' : ''} aria-label="${escape(`${row.date} ${row.description}, ${amountOf(row)}, ${spoken}${foreign ? ', not counted' : ''}`)}" class="${classes}">
-<td class="date">${date}</td>
-<td>${word ? `<span class="state ${word}">${word}</span>` : ''}${foreign ? '<span class="state foreign">not counted</span>' : ''}${escape(row.description)}${badge}&nbsp;<button class="edit" data-edit="${escape(row.id)}" title="edit (e)" aria-label="edit">edit</button><br><span class="against">${escape(row.against || '')}</span></td>
-<td class="n${foreign ? ' foreign' : ''}">${escape(amountOf(row))}</td><td class="n">${row.balance == null ? '?' : escape(bare(row.balance))}</td>
+<td class="date"><span class="box"></span>${date}</td>
+<td class="what">${word ? `<span class="state ${word}">${word}</span>` : ''}${foreign ? '<span class="state foreign">not counted</span>' : ''}${escape(row.description)}${badge}&nbsp;<button class="edit" data-edit="${escape(row.id)}" title="edit (e)" aria-label="edit">edit</button><br><span class="against">${escape(row.against || '')}</span></td>
+<td class="n amount${foreign ? ' foreign' : ''}">${escape(amountOf(row))}</td><td class="n running">${row.balance == null ? '?' : escape(bare(row.balance))}</td>
 <td class="n expect line"><input data-expect="${escape(row.id)}" inputmode="decimal" aria-label="statement balance after this line" value="${escape(value)}"></td>
 <td class="n delta line ${point == null ? '' : point === 0 ? 'ok' : 'off'}">${escape(delta)}</td></tr>`;
   }
@@ -730,6 +743,8 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     const hadRowFocus = Boolean(active && active.closest && active.closest('#rows tr[data-id]'));
     const focusedId = hadRowFocus ? active.closest('tr[data-id]').getAttribute('data-id') : null;
     $('rows').innerHTML = html.join('');
+    $('empty').hidden = html.length > 0;
+    $('empty').textContent = searching ? 'No line matches the search.' : view.hidden.length ? 'Every line here is cleared.' : 'No lines to reconcile.';
     focus = Math.min(focus, Math.max(0, shown.length - 1));
     if (hadRowFocus) {
       const trs = [...$('rows').children].filter((tr) => tr.dataset.id);
@@ -1075,7 +1090,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     lines.push(`<div class="tools">${canWrite ? '<button class="primary" id="apply">Write and check</button>' : ''}${!canWriteFiles ? '<button id="copy">Copy the assertion</button>' : ''}<button id="cancel">Cancel</button><span id="apply-said" class="muted" role="status"></span></div>`);
     if (!canWriteFiles) lines.push('<p class="note">This file did not come from an opened folder, so nothing can be written here. Run open in the terminal to edit it, or copy the assertion into the file yourself.</p>');
     pending = request;
-    $('preview').innerHTML = lines.join('');
+    $('preview').innerHTML = `<h2>${canWrite ? 'What Finish will write' : 'The balance assertion'}</h2>${lines.join('')}`;
     $('preview').hidden = false;
     $('preview').scrollIntoView({ block: 'nearest' });
     const apply = $('apply');
@@ -1170,6 +1185,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
    * transaction's own text is edited instead, as before.
    */
   let fileEditor = null;
+  let search = null;
   let aceFailed = false;
   let aceLoading = null;
   const usesFileEditor = () => writable && Boolean(state.ace) && !aceFailed;
@@ -1204,17 +1220,14 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     if (fileEditor && fileEditor.ace) return fileEditor.ace;
     const editor = window.ace.edit($('fe-ace'), { showPrintMargin: false, useWorker: false, highlightActiveLine: true, fontSize: '13px' });
     editor.session.setUseWorker(false);
-    editor.session.setMode('ace/mode/text');
+    editor.session.setMode(journalMode(window.ace));
     editor.setTheme(aceTheme(window.ace, state.colors));
-    editor.commands.addCommand({ name: 'find', bindKey: { win: 'Ctrl-F', mac: 'Command-F' }, exec: () => { $('fe-search').focus(); $('fe-search').select(); } });
+    search = finder(editor, { input: $('fe-search'), count: $('fe-count'), previous: $('fe-prev'), next: $('fe-next') });
     editor.commands.addCommand({ name: 'writeFile', bindKey: { win: 'Ctrl-S|Ctrl-Enter', mac: 'Command-S|Command-Enter' }, exec: () => writeFile() });
-    editor.commands.addCommand({ name: 'findnext', bindKey: { win: 'Ctrl-G|F3', mac: 'Command-G|F3' }, exec: () => findStep(1) });
-    editor.commands.addCommand({ name: 'findprevious', bindKey: { win: 'Ctrl-Shift-G|Shift-F3', mac: 'Command-Shift-G|Shift-F3' }, exec: () => findStep(-1) });
     editor.commands.addCommand({ name: 'closeFile', bindKey: { win: 'Esc', mac: 'Esc' }, exec: () => { if (!fileEditor.dirty) closeFile(); else feSay('Not closed: there are changes here. Write it, or Cancel twice to drop them.'); } });
     editor.session.on('change', () => {
       if (!fileEditor || fileEditor.loading) return;
       fileEditor.dirty = true;
-      fileEditor.text = null;
       $('fe-cancel').textContent = 'Cancel';
       fileEditor.cancelArmed = false;
     });
@@ -1279,7 +1292,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
       return;
     }
     const editor = aceEditor();
-    fileEditor = { ...(fileEditor || {}), ace: editor, path, before, first, last, rowId: row ? row.id : null, insert, dirty: Boolean(insert), loading: true, text: null, cancelArmed: false, typed: insert ? insert.from || null : null };
+    fileEditor = { ...(fileEditor || {}), ace: editor, path, before, first, last, rowId: row ? row.id : null, insert, dirty: Boolean(insert), loading: true, cancelArmed: false, typed: insert ? insert.from || null : null };
     editor.setValue(text, -1);
     editor.session.getUndoManager().reset();
     fileEditor.loading = false;
@@ -1289,7 +1302,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     $('fe-write').disabled = false;
     $('fe-write').textContent = 'Write it';
     $('fe-cancel').textContent = 'Cancel';
-    if ($('fe-search').value) runSearch(0, false);
+    search.run(0, false);
     drawFileReading();
     $('file-editor').scrollIntoView({ block: 'nearest' });
     editor.focus();
@@ -1394,50 +1407,6 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     $('fe-reload').hidden = false;
   }
 
-  // Search: every match lit, the one at the cursor selected, and where it is among them.
-  let searchTerm = '';
-  function runSearch(step = 0, move = true) {
-    if (!fileEditor || !fileEditor.ace) return;
-    const editor = fileEditor.ace;
-    const term = $('fe-search').value;
-    searchTerm = term;
-    if (!term) {
-      editor.session.highlight(null);
-      editor.renderer.updateBackMarkers();
-      $('fe-count').textContent = '';
-      return;
-    }
-    const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    editor.session.highlight(pattern);
-    editor.renderer.updateBackMarkers();
-    if (move) {
-      const options = { needle: term, wrap: true, caseSensitive: false, regExp: false, wholeWord: false, backwards: step < 0, skipCurrent: step !== 0 };
-      if (step === 0) options.start = editor.getSelectionRange().start;
-      editor.find(term, options, true);
-    }
-    // Which match this is, of how many: counted over the text, once per change of it.
-    if (fileEditor.text == null) fileEditor.text = editor.getValue();
-    const text = fileEditor.text;
-    const at = editor.session.doc.positionToIndex(editor.getSelectionRange().start);
-    let count = 0;
-    let index = 0;
-    pattern.lastIndex = 0;
-    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-      count += 1;
-      if (match.index <= at) index = count;
-      if (!match[0].length) pattern.lastIndex += 1;
-    }
-    $('fe-count').textContent = count ? `${index || 1} of ${count}` : 'no match';
-  }
-  const findStep = (step) => { if (!$('fe-search').value) { $('fe-search').focus(); return; } runSearch(step); fileEditor.ace.focus(); };
-
-  $('fe-search').addEventListener('input', () => runSearch(0));
-  $('fe-search').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') { event.preventDefault(); runSearch(event.shiftKey ? -1 : 1); }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); fileEditor.ace.focus(); }
-  });
-  $('fe-next').addEventListener('click', () => findStep(1));
-  $('fe-prev').addEventListener('click', () => findStep(-1));
   $('fe-back').addEventListener('click', () => {
     if (!fileEditor) return;
     fileEditor.ace.gotoLine(fileEditor.first, 0, false);
@@ -1476,7 +1445,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     $('find').scrollIntoView({ block: 'nearest' });
   }
 
-  async function search() {
+  async function lookFor() {
     const link = connection();
     if (!link || typeof link.find !== 'function') { say('This window has lost touch with the app. Run reconcile again.', true); return; }
     const amount = parseInput($('find-amount').value, style());
@@ -1520,9 +1489,9 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
 
   $('find-open').addEventListener('click', () => openFind());
   $('find-close').addEventListener('click', () => { $('find').hidden = true; });
-  $('find-go').addEventListener('click', search);
+  $('find-go').addEventListener('click', lookFor);
   for (const id of ['find-amount', 'find-date', 'find-words']) {
-    $(id).addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); search(); } });
+    $(id).addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); lookFor(); } });
   }
   $('found').addEventListener('click', (event) => {
     const move = event.target.closest('button[data-move]');
@@ -1673,7 +1642,7 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
     const add = event.target.closest('button[data-add]');
     if (add) { startAdding(Number(add.dataset.add), add.dataset.date, add.dataset.from); return; }
     const look = event.target.closest('button[data-find]');
-    if (look) { openFind(Number(look.dataset.find), look.dataset.date); search(); return; }
+    if (look) { openFind(Number(look.dataset.find), look.dataset.date); lookFor(); return; }
     const p = event.target.closest('p[data-id]');
     if (!p) return;
     const index = shown.findIndex((row) => row.id === p.dataset.id);

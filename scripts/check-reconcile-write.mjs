@@ -1521,7 +1521,7 @@ async function accountsCase() {
 `);
     const { host, log } = realHost({ dir: root, files: ['a.journal'] });
     await reconcile.run('', host);
-    const rows = [...host.page.matchAll(/data-account="([^"]+)".*?\n<td>([^<]*)<\/td>\n<td class="n">([^<]*)</g)].map((match) => match.slice(1).join(' '));
+    const rows = [...host.page.matchAll(/data-account="([^"]+)".*?\n<td class="asserted">([^<]*)<\/td>\n<td class="n">([^<]*)</g)].map((match) => match.slice(1).join(' '));
     check(rows.join(' | ') === 'assets:bank never 2 | assets:bank:savings 2026-01-05 none | liabilities:card 2026-01-06 none', 'accounts: listed with what waits first', rows.join(' | '));
     check(/^reconcile: 1 of 3 accounts have lines not cleared/.test(log.said[0]), 'accounts: and said in the terminal', log.said[0]);
     const list = windows.at(-1);

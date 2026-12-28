@@ -45,6 +45,7 @@ await self.post('Profiler.startPreciseCoverage', { callCount: true, detailed: tr
 const { page } = await import('../assets/plugins/chart-window.js');
 const { build, parseReport } = await import('../assets/plugins/chart.js');
 const { page: editPage } = await import('../assets/plugins/edit-window.js');
+const { ago, page: overviewPage } = await import('../assets/plugins/reconcile-overview.js');
 const { page: reconcilePage } = await import('../assets/plugins/reconcile-window.js');
 const { readPrint: readReconcile, textOf } = await import('../assets/plugins/reconcile-data.js');
 const { GENERIC_JOURNAL, GENERIC_PRINT, RECONCILE_JOURNAL, RECONCILE_PRINT } = await import('./reconcile-fixtures.mjs');
@@ -86,7 +87,7 @@ const RECONCILE_DATA_GENERIC = withText(readReconcile(GENERIC_PRINT, 'assets:ban
 const PLUGINS = fileURLToPath(new URL('../assets/plugins/', import.meta.url));
 /** The shared host, served to the pages below so they build theirs the way the node checks do. */
 const HOST = fileURLToPath(new URL('./host.mjs', import.meta.url));
-const MEASURED = ['reconcile.js', 'reconcile-data.js', 'reconcile-window.js', 'chart.js', 'chart-args.js', 'chart-d3.js', 'chart-more.js', 'chart-play.js', 'chart-ui.js', 'chart-window.js', 'chart-data.js', 'edit.js', 'edit-window.js', 'window-kit.js'];
+const MEASURED = ['reconcile.js', 'reconcile-data.js', 'reconcile-window.js', 'chart.js', 'chart-args.js', 'chart-d3.js', 'chart-more.js', 'chart-play.js', 'chart-ui.js', 'chart-window.js', 'chart-data.js', 'edit.js', 'edit-window.js', 'reconcile-overview.js', 'window-kit.js'];
 /** The least each measured file's code may be executed, as a share of its source. */
 const FLOOR = 0.9;
 const ONLY = process.env.ONLY || '';
@@ -187,6 +188,7 @@ const OPENER = `
       window.__saved.push(text);
       return true;
     },
+    entries: () => window.__entries(),
   };
   window.__heard = { files: [], theme: [] };
   window.__tell = (event, value) => { for (const handler of window.__heard[event]) handler(value); };
@@ -194,6 +196,14 @@ const OPENER = `
     connect: () => ({ ...window.__link, on: (event, handler) => window.__heard[event].push(handler) }),
   } } });
 `;
+
+/** The list of accounts: every third one with nothing left to clear. */
+function overviewEntries(count) {
+  return Array.from({ length: count }, (_, at) => ({
+    account: `${at % 2 ? 'assets:bank' : 'liabilities:card'}:number ${at}`, commodity: 'EUR',
+    asserted: at % 4 ? '2026-01-31' : null, uncleared: at % 3 ? at : 0, oldest: at % 3 ? '2026-02-03' : null,
+  }));
+}
 
 /** The editor's window, for a file that may or may not have somewhere to be saved. */
 function editorFor(writable, theme, { library = true } = {}) {
@@ -407,6 +417,15 @@ function serve() {
     const url = new URL(request.url, 'http://check');
     // The reconcile plugin run for real, against files on disk and the shipped engine.
     if (await liveRoute(url, request, response, { COLORS, DARK })) return;
+    if (url.pathname === '/overview') {
+      response.writeHead(200, { 'content-type': types['.html'] });
+      response.end(overviewPage({
+        entries: overviewEntries(Number(url.searchParams.get('count') || 12)),
+        colors: url.searchParams.get('theme') === 'dark' ? DARK : COLORS,
+        module: '/plugins/reconcile-overview.js',
+      }));
+      return;
+    }
     if (url.pathname === '/edit') {
       response.writeHead(200, { 'content-type': types['.html'] });
       response.end(editorFor(url.searchParams.get('writable') === 'yes', url.searchParams.get('theme'), {
@@ -542,7 +561,7 @@ class Tab extends BaseTab {
     await coverage.collect(this);
     this.errors = [];
     if (process.env.VERBOSE) console.error(`showing ${name} ${theme}${extra}`);
-    const path = name === 'edit' ? `/edit?theme=${theme}${extra}` : name === 'reconcile' ? `/reconcile?theme=${theme}${extra}` : name === 'live' ? `/live?theme=${theme}${extra}` : `/window?case=${name}&theme=${theme}${extra}`;
+    const path = name === 'edit' ? `/edit?theme=${theme}${extra}` : name === 'reconcile' ? `/reconcile?theme=${theme}${extra}` : ['live', 'overview'].includes(name) ? `/${name}?theme=${theme}${extra}` : `/window?case=${name}&theme=${theme}${extra}`;
     // A load that never comes is a failure with a name, not a check that hangs.
     await this.navigate(`${this.base}${path}`, { timeoutMs: 15000, label: `${name} did not finish loading` });
     // An element is waited for by what it carries: an element itself cannot travel back over
@@ -551,7 +570,7 @@ class Tab extends BaseTab {
     // the engine — so the wait gives a page that is still working the time to finish.
     await this.until(name === 'edit'
       ? "(() => { const ace = document.querySelector('.ace_content'); return Boolean(ace && ace.innerText.length) || !document.getElementById('warn').hidden; })()"
-      : name === 'reconcile' || name === 'live' ? "document.getElementById('rows') && document.querySelectorAll('#rows tr').length > 0"
+      : ['reconcile', 'live', 'overview'].includes(name) ? "document.getElementById('rows') && document.querySelectorAll('#rows tr').length > 0"
       : "document.querySelectorAll('#chart *').length > 0 || !document.getElementById('warn').hidden", 30000);
   }
 
@@ -787,7 +806,7 @@ async function everyChartDraws(tab) {
  * measured against the frame's box and against each section that follows it, twice per kind:
  * as the chart draws itself, and with the frame's edge dragged to the shortest height it
  * goes. A chart whose rows do not answer the frame's height paints past its box there, over
- * `#also` and the table, which is how a heatmap came to stand on top of them.
+ * the table, which is how a heatmap came to stand on top of them.
  */
 async function geometryFits(tab) {
   const measured = () => tab.eval(`(() => {
@@ -798,7 +817,7 @@ async function geometryFits(tab) {
       if ((box.width || box.height) && box.bottom > content) content = box.bottom;
     }
     const sections = [];
-    for (const id of ['timeline', 'also', 'table', 'command', 'keys']) {
+    for (const id of ['table', 'command', 'keys']) {
       const box = document.getElementById(id).getBoundingClientRect();
       if (box.width || box.height) sections.push([id, box.top]);
     }
@@ -820,6 +839,8 @@ async function geometryFits(tab) {
     fits(name, 'as it draws itself', await measured(), true);
     // Press the bottom edge and drag it to the shortest height the frame will go (140px), the
     // most a chart can be compressed into its box without the window taking the height back.
+    // A tall chart's edge is below the screen until it is scrolled to.
+    await tab.eval("document.querySelector('.frame').scrollIntoView({ block: 'end' })");
     const [left, top, width, height] = await tab.eval("(() => { const b = document.querySelector('.frame').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()");
     const x = left + width / 2;
     const y = top + height - 6;
@@ -1443,8 +1464,10 @@ async function goingBack(tab) {
 async function relatedCharts(tab) {
   await tab.show('bar');
   const links = await tab.eval("[...document.querySelectorAll('#also a')].map(a => a.textContent).join(' | ')");
-  check('a chart lists the same query as the other types, by the line each one is',
-    links === 'chart pie expenses | chart treemap expenses | chart sunburst expenses | chart pack expenses | chart line expenses'
+  const lines = await tab.eval("[...document.querySelectorAll('#also a')].map(a => a.title).join(' | ')");
+  check('a chart lists the same query as the other types, each saying the line it is',
+    links === 'pie | treemap | sunburst | pack | line' && (await tab.eval("document.querySelector('#also [aria-current]').textContent")) === 'bar'
+    && lines === 'chart pie expenses | chart treemap expenses | chart sunburst expenses | chart pack expenses | chart line expenses'
     && !(await tab.eval("document.getElementById('also').hidden")), links);
   const link = await tab.centre('#also a', 'last');
   await tab.click(link[0], link[1]);
@@ -1572,7 +1595,7 @@ async function reconciling(tab) {
       `${await text('sub')} ${tab.errors.join(' | ')}`);
   }
   check('it opens at the opening balance, with nothing typed for the statement yet',
-    /opening 1,000,000\.00 IDR/i.test(await text('figures')) && /cleared to 2026-09-30/.test(await text('figures'))
+    /Opening\s+1,000,000\.00 IDR/.test(await text('figures')) && /Cleared to 2026-09-30/.test(await text('figures'))
     // Nothing has been typed for the statement yet, so the difference says nothing at all:
     // a dash where the number will be reads as a broken field rather than as a waiting one.
     && (await text('difference')).trim() === '', `${await text('figures')} | "${await text('difference')}"`);
@@ -1614,7 +1637,7 @@ async function reconciling(tab) {
     };
   })()`);
   check('the bar has the figures and the difference, and the table has no column for ticking',
-    /opening 1,000,000\.00 IDR/.test(shape.figures) && /cleared to 2026-09-30/.test(shape.figures)
+    /Opening\s+1,000,000\.00 IDR/.test(shape.figures) && /Cleared to 2026-09-30/.test(shape.figures)
     && shape.hasDifference && !/journal/i.test(shape.figures)
     && shape.columns === 6 && shape.tickColumn === false, JSON.stringify(shape));
   check('a line is a checkbox with a name of its own, so ticking needs no column',
@@ -3004,6 +3027,149 @@ async function theEditor(tab) {
   check('without Ace, the editor says it did not load', /editor did not load/.test(await tab.warning()), await tab.warning());
 }
 
+/**
+ * What a key does, a button does; the editor finds and colours; the list of accounts filters and
+ * is walked with the arrows; and no window is wider than a phone.
+ *
+ * Needs: a tab and where it saves to — it shows every window it reads.
+ * Leaves: the device metrics override cleared.
+ */
+async function theLook(tab, downloads) {
+  const text = (id) => tab.eval(`document.getElementById('${id}').textContent`);
+  const press = async (selector) => { const [x, y] = await tab.centre(selector); await tab.click(x, y); };
+
+  await tab.show('bar');
+  const before = readdirSync(downloads).length;
+  await press('#save-svg');
+  await press('#save-png');
+  await until('the two buttons to save', () => readdirSync(downloads).filter((file) => /^hledger-bar.*\.(svg|png)$/.test(file)).length >= 2, { timeoutMs: 8000 });
+  check('the buttons save the chart as its keys do', readdirSync(downloads).length >= before + 2, '');
+  await tab.eval("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copied = text; } } })");
+  await press('[data-copy=typed]');
+  check('the line that draws the chart can be copied', (await tab.eval('window.__copied')) === 'chart bar expenses'
+    && (await tab.eval("document.querySelector('[data-copy=typed]').textContent")) === 'Copied', String(await tab.eval('window.__copied')));
+  await tab.eval("navigator.clipboard.writeText = async () => { throw new Error('refused'); }");
+  await press('[data-copy=command]');
+  check('and where copying is refused, it is selected instead', (await tab.eval('getSelection().toString()')) === (await text('command')), '');
+
+  await tab.show('line');
+  const ticks = () => tab.eval("[...document.querySelectorAll('#chart text')].map((node) => node.textContent).join()");
+  const asDrawn = await ticks();
+  const strip = await tab.eval("(() => { const b = document.querySelector('[data-axis=y]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()");
+  await tab.mouse('mouseMoved', strip[0], strip[1]);
+  await tab.mouse('mousePressed', strip[0], strip[1], { button: 'left', clickCount: 1 });
+  await tab.mouse('mouseMoved', strip[0], strip[1] + 120, { button: 'left' });
+  await tab.mouse('mouseReleased', strip[0], strip[1] + 120, { button: 'left', clickCount: 1 });
+  await sleep(100);
+  const scaled = await ticks();
+  await press('#reset');
+  await sleep(400);
+  check('Reset view gives the axes back', scaled !== asDrawn && (await ticks()) === asDrawn, `${scaled} / ${await ticks()}`);
+  await tab.show('doughnut');
+  check('a chart with nothing to step or reset does not offer it', (await tab.eval("document.getElementById('reset').hidden")) && !/periods|reset/.test(await text('keys')), await text('keys'));
+
+  await tab.show('bar');
+  await tab.key('Tab', { keyCode: 9 });
+  await tab.key('ArrowRight', { code: 'ArrowRight', keyCode: 39 });
+  const along = await tab.eval('document.activeElement.id');
+  await tab.key('Tab', { keyCode: 9 });
+  check('a row of buttons is one stop for Tab, and the arrows move along it', along === 'save-svg'
+    && (await tab.eval("document.activeElement === document.querySelector('#also a')")), along);
+
+  await tab.show('playtree');
+  check('the controls of an animation are in view however tall its picture', await tab.eval("document.getElementById('player').getBoundingClientRect().bottom < innerHeight / 2"));
+  await tab.show('race');
+  check('an animation has a button that says what it will do', (await text('play')) === 'Pause', await text('play'));
+  await press('#play');
+  const paused = await text('play');
+  await tab.eval("document.getElementById('play').focus()");
+  await tab.key(' ', { code: 'Space', keyCode: 32, text: ' ' });
+  check('and Space on it plays once, not twice', paused === 'Play' && (await text('play')) === 'Pause', `${paused}, ${await text('play')}`);
+  await tab.until("document.getElementById('play').textContent === 'Replay'", 9000);
+
+  for (const theme of ['light', 'dark']) {
+    await tab.show('edit', theme, '&writable=yes');
+    const parts = await tab.eval("Object.fromEntries(['date', 'status', 'account', 'amount'].map((part) => { const node = document.querySelector('.ace_line .ace_' + part); return [part, node && [node.textContent.trim(), getComputedStyle(node).color]]; }))");
+    check(`the parts of a transaction are coloured apart (${theme})`, parts.date?.[0] === '2024-01-01' && parts.status?.[0] === '*' && parts.account?.[0] === 'assets:bank'
+      && parts.amount && new Set([parts.date[1], parts.account[1], parts.amount[1]]).size === 3, JSON.stringify(parts));
+  }
+  const disabled = () => tab.eval("document.getElementById('save').disabled");
+  const untouched = await disabled();
+  await tab.eval("document.querySelector('.ace_text-input').focus()");
+  await tab.send('Input.insertText', { text: '; bank\n' });
+  await sleep(100);
+  const changed = [await disabled(), await tab.eval("document.getElementById('changed').hidden")];
+  await press('#save');
+  await sleep(150);
+  check('Save is there once something has changed, and saves it', untouched && !changed[0] && !changed[1] && (await disabled())
+    && (await text('status')) === 'Saved' && /^; bank/.test(await tab.eval('window.__saved[0]')), JSON.stringify([untouched, changed, await text('status')]));
+  await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'f', code: 'KeyF', modifiers: 2, windowsVirtualKeyCode: 70 });
+  await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'f', code: 'KeyF', modifiers: 2, windowsVirtualKeyCode: 70 });
+  await tab.send('Input.insertText', { text: 'BANK' });
+  await sleep(100);
+  const first = await text('count');
+  await press('#next');
+  const second = await text('count');
+  await press('#previous');
+  check('Ctrl+F finds in the file, whatever the case, and says which match it is', /^[12] of 2$/.test(first) && /^[12] of 2$/.test(second) && first !== second && (await text('count')) === first, `${first}, ${second}`);
+  await tab.eval("document.getElementById('find').focus()");
+  await tab.key('Escape', { keyCode: 27 });
+  check('and Escape goes back to the text', await tab.eval("document.activeElement.classList.contains('ace_text-input')"));
+
+  await tab.show('overview', 'dark');
+  await tab.eval("window.__link.open = (account) => { window.__opened = account; }");
+  const listed = () => tab.eval("[...document.querySelectorAll('#rows tr:not([hidden]) button')].map((button) => button.dataset.account)");
+  await tab.key('ArrowDown', { code: 'ArrowDown', keyCode: 40 });
+  await tab.key('j', { code: 'KeyJ', keyCode: 74, text: 'j' });
+  check('the arrows walk the list of accounts', (await tab.eval('document.activeElement.dataset.account')) === 'assets:bank:number 1', '');
+  await tab.key('/', { code: 'Slash', keyCode: 191, text: '/' });
+  await tab.send('Input.insertText', { text: 'card 4' });
+  check('a long list filters, by any words of the name', (await listed()).join() === 'liabilities:card:number 4' && !(await tab.eval("document.getElementById('filter').value.startsWith('/')")), (await listed()).join());
+  await tab.key('Enter', { keyCode: 13, text: '\r' });
+  check('and Enter opens the first left', (await tab.eval('window.__opened')) === 'liabilities:card:number 4', '');
+  await tab.send('Input.insertText', { text: ' nothing' });
+  const none = [(await listed()).length, await tab.eval("document.getElementById('none').hidden")];
+  await tab.key('Escape', { keyCode: 27 });
+  check('a filter nothing matches says so, and Escape clears it', none[0] === 0 && none[1] === false && (await listed()).length === 12, JSON.stringify(none));
+  const cell = await tab.centre('#rows tr:nth-child(2) td:last-child');
+  await tab.click(cell[0], cell[1]);
+  check('anywhere on a row opens its account', (await tab.eval('window.__opened')) === 'assets:bank:number 1', String(await tab.eval('window.__opened')));
+  await tab.eval("(() => { window.__entries = async () => { throw new Error('line 3 makes no sense'); }; window.__tell('files'); })()");
+  await tab.until("/^Not up to date: line 3/.test(document.getElementById('warn').textContent)");
+  await tab.eval("(() => { window.__entries = async () => []; window.__tell('files'); window.__tell('theme', { background: '#ffffff', foreground: '#000000', cursor: '#000000', accent: '#aa3300', dim: '#666666' }); })()");
+  await tab.until("document.getElementById('sub').textContent === 'No account has postings.'");
+  check('the list keeps up with the files and the theme', (await text('warn')) === '' && (await tab.eval('getComputedStyle(document.body).backgroundColor')) === 'rgb(255, 255, 255)', '');
+  await tab.show('overview', 'light', '&count=3');
+  check('a short list has no filter in the way', await tab.eval("document.getElementById('filter').hidden"));
+  const day = new Date(2026, 5, 15);
+  check('how long a line has waited is said in the unit that fits', ['2026-06-15', '2026-06-14', '2026-05-20', '2026-01-15', '2023-06-01', '2026-07-01'].map((date) => ago(date, day)).join() === 'today,1 day,3 weeks,4 months,3 years,', '');
+
+  await tab.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 1, mobile: false });
+  try {
+    for (const name of ['line', 'race', 'budget', 'treemap', 'edit', 'overview', 'reconcile', 'by line']) {
+      if (name === 'reconcile' || name === 'by line') await showReconcile(tab, { balance: '5,670,000', lines: name === 'by line' });
+      else await tab.show(name, 'dark', name === 'edit' ? '&writable=yes' : '');
+      const wide = await tab.eval(`(() => {
+        const out = [...document.querySelectorAll('main *, header *, footer *')].filter((node) => {
+          const box = node.getBoundingClientRect();
+          return box.width && !node.closest('svg, .also, .tip') && box.right > document.documentElement.clientWidth + 1;
+        });
+        return [document.documentElement.scrollWidth - document.documentElement.clientWidth, out.slice(0, 3).map((node) => node.id || node.className || node.tagName).join()];
+      })()`);
+      check(`${name} fits a phone's width`, wide[0] <= 0 && !wide[1], wide.join(' '));
+    }
+    await showReconcile(tab, { balance: '5,670,000' });
+    const bar = await tab.eval("document.getElementById('bar').getBoundingClientRect().height / innerHeight");
+    check('and on a phone the bar leaves the screen to the lines', bar <= 0.3, String(bar));
+    const box = await tab.centre('#rows tr[data-id] .box');
+    await tab.click(box[0], box[1]);
+    check('where the box beside a line ticks it', (await tab.eval("document.querySelector('#rows tr[data-id]').getAttribute('aria-checked')")) === 'true');
+    await writesDone(tab);
+  } finally {
+    await tab.send('Emulation.clearDeviceMetricsOverride');
+  }
+}
+
 // ------------------------------------------------------------------ the run
 
 let chrome;
@@ -3056,6 +3222,8 @@ try {
     await whenTheJournalChanges(tab);
     await theEditor(tab);
   }
+  if (!ONLY || ONLY === 'look') await theLook(tab, downloads);
+  if (ONLY === 'look') throw Object.assign(new Error('only the look was asked for'), { quiet: true });
   if (!ONLY || ONLY === 'reconcile' || ONLY === 'live') await liveChecks(tab, check);
   if (ONLY === 'live') throw Object.assign(new Error('only the live checks were asked for'), { quiet: true });
   await reconciling(tab);

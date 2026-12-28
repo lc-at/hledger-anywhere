@@ -764,8 +764,11 @@ function naturalFor(kind, data, width) {
  */
 export function frameHeight(kind, data, width = null, dragged = null, grown = null) {
   if (dragged != null) return dragged;
-  return Math.max(Math.round(naturalFor(kind, data, width)), grown || 0);
+  return Math.max(LEAST, Math.round(naturalFor(kind, data, width)), grown || 0);
 }
+
+/** The least height a chart is drawn for: a frame shorter than it shows the drawing scaled down. */
+const LEAST = 140;
 
 /** How wide the frame is, the same number for the window that sizes it and the chart in it. */
 export function frameWidth(holder, svg) {
@@ -785,7 +788,7 @@ export function frame(svg) {
   if (!d3) throw new Error('the chart library did not load');
   const holder = svg.parentElement;
   const width = frameWidth(holder, svg);
-  const height = Math.max(160, Math.round(holder?.clientHeight || svg.clientHeight || 420));
+  const height = Math.max(LEAST, Math.round(holder?.clientHeight || svg.clientHeight || 420));
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   svg.setAttribute('width', String(width));
   svg.setAttribute('height', String(height));

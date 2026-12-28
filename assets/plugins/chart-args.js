@@ -457,7 +457,7 @@ export function related(parsed) {
       const fallback = TYPES[parsed.type].account;
       const query = fallback && partsOf(parsed.query).terms.length === 0 ? [fallback, ...parsed.query] : parsed.query;
       const args = line({ type, query, options });
-      return { label: `chart ${args}`, args };
+      return { type, label: `chart ${args}`, args };
     });
 }
 

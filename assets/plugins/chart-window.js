@@ -6,14 +6,14 @@
  * from hledger's balance CSV; the shaped charts (treemap, calendar, waterfall, sparklines,
  * Sankey) bring their own data from chart-d3.js.
  *
- * There are no buttons, no fields and no disclosures. What is drawn comes from the command that
- * was run, and under it a line of related charts, each a link that says its own command; after
- * following one, a link above the title goes back, as do Escape and the browser's Back;
- * everything else you can do is done to the chart itself, which is what a chart is for:
- * hover or Tab to a mark for its numbers, click a legend entry to hide a series, scroll to zoom
- * and drag to pan through time, drag an axis to scale it and double-click the axis to give it
- * back, double-click to reset, click or Enter on a mark to chart that account on its own, and
- * Escape to go back. The keys are listed under the chart.
+ * What is drawn comes from the command that was run. Above the chart are the same numbers as the
+ * other types, one press away, and under the table is the command itself, to copy. After
+ * following one, a link above the title goes back, as do Escape and the browser's Back.
+ * Everything else is done to the chart: hover or Tab to a mark for its numbers, click a legend
+ * entry to hide a series, scroll to zoom and drag to pan through time, drag an axis to scale it
+ * and double-click the axis to give it back, double-click to reset, and click or Enter on a mark
+ * to chart that account on its own. Resetting, playing and saving have a button as well as a
+ * key, since a key does not exist on a phone and is not guessed on a desk.
  *
  * Shared by both sides of the plugin. The plugin imports `page` to write the window; the window
  * imports `mount` to draw it. Everything that decides what a chart shows is a plain function
@@ -29,7 +29,7 @@
  */
 
 import { chosen, chosenSeries, counted, format, leftOut, palette, percent, periodTotal, seriesTotal, shape, trimmed } from './chart-data.js';
-import { connection, escape, isLight } from './window-kit.js';
+import { connection, escape, keyRow, look, oneStop } from './window-kit.js';
 import { axesFor, axisOf, foldFlows, frameHeight, frameWidth, headlineFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
 import { MORE, SHAPED, renderMore, viewMore } from './chart-more.js';
 import { player, timeline } from './chart-play.js';
@@ -233,14 +233,103 @@ export function viewOf(original) {
 
 // --------------------------------------------------------------------------- the page
 
-/** The keys, as the window's footer says them, and what the mouse can do to the axes. */
-export function keysLine(animated = false, axes = { y: true, x: true }) {
-  const keys = animated ? [['Space', 'play, pause'], ...KEYS.map(([key, action]) => (key === '← →' ? [key, 'step a period'] : [key, action]))] : KEYS;
-  const line = keys.map(([key, action]) => `${key} ${action}`).join(' · ');
-  // Only a chart with a numerical axis has a scale to drag: a band or a ring is named nowhere
-  // rather than promised and refused, as the axis keys used to say of it.
-  return axes.y || axes.x ? `${line} · drag an axis to scale it · double-click an axis to reset it` : line;
+/**
+ * The keys, and what the mouse can do to the axes, each with what it does. Only what this chart
+ * answers is said: `able` is what it was drawn with, everything until it has been.
+ */
+export function keysOf(animated = false, axes = { y: true, x: true }, able = { step: true, reset: true }) {
+  const scales = axes.y || axes.x;
+  const keys = KEYS
+    .filter(([key]) => (key !== '← →' || able.step) && (key !== '0' || able.reset || scales))
+    .map(([key, action]) => (animated && key === '← →' ? [key, 'step a period'] : [key, action]));
+  return [
+    ...(animated ? [['Space', 'play, pause']] : []), ...keys,
+    ...(scales ? [['drag', 'an axis to scale it'], ['double-click', 'an axis to reset it']] : []),
+  ];
 }
+
+/** The same charted another way: the type shown, then the others as links that say their command. */
+export function alsoLine(related = [], kind = '') {
+  if (!related.length) return '';
+  return `${kind ? `<span aria-current="true">${escape(kind)}</span>` : ''}${related
+    .map((entry) => `<a href="#" data-args="${escape(entry.args)}" title="${escape(entry.label)}">${escape(entry.type)}</a>`)
+    .join('')}`;
+}
+
+/** The page's CSS, apart from the page so a window can take a new theme without a new page. */
+export function styles(colors, height) {
+  return `${look(colors)}  main { max-width:1040px; margin:0 auto; padding:20px 24px 48px; }
+  .head { display:flex; flex-wrap:wrap; gap:10px 24px; align-items:end; justify-content:space-between; }
+  .head > div:first-child { flex:1 1 320px; min-width:0; }
+  .tools { display:flex; gap:2px; margin-right:-8px; }
+  .mixed { margin-top:12px; }
+  #warn { margin-top:12px; }
+  #warn.toast { margin:0; }
+  .also { display:flex; flex-wrap:wrap; gap:4px; margin:16px 0 14px; }
+  .also a, .also span { font-size:13px; line-height:20px; padding:4px 12px; border-radius:7px; color:var(--dim); text-decoration:none; }
+  .also a:hover { background:var(--soft); color:var(--fg); }
+  .also span { background:var(--raised); color:var(--fg); font-weight:600; }
+  .card { border:1px solid var(--line); border-radius:12px; padding:16px 16px 8px; margin-top:16px; }
+  .also:not([hidden]) + .card { margin-top:0; }
+  .frame { position:relative; height:${height}px;
+    /* Every gesture inside the chart is the chart's: the edge resize, an axis drag, the
+       wheel and the pinch. The rest of the page still scrolls under a finger. */
+    touch-action:none; }
+  /* The bottom edge of the frame is its resize handle: held there, it changes height, and the
+     chart's own text is not dragged into a selection while it moves. */
+  .frame.holding { cursor:ns-resize; user-select:none; }
+  .frame::after { content:''; position:absolute; left:50%; bottom:-4px; width:44px; height:4px; margin-left:-22px; border-radius:2px;
+    background:var(--edge); opacity:0; transition:opacity .15s; pointer-events:none; }
+  .frame:hover::after, .frame.holding::after { opacity:1; }
+  /* The axis strips carry this too, for the day the frame's own rule is not enough. */
+  [data-axis] { touch-action:none; }
+  svg.chart { display:block; width:100%; height:100%; overflow:visible; }
+  svg.chart :focus { outline:none; }
+  .legend { display:flex; flex-wrap:wrap; gap:2px 4px; list-style:none; margin:-4px 0 10px -8px; padding:0; font-size:12px; }
+  .legend li { display:flex; align-items:center; gap:7px; padding:3px 8px; cursor:pointer; user-select:none; border-radius:6px; overflow-wrap:anywhere; }
+  .legend li:hover { background:var(--soft); }
+  .legend li[aria-checked=false] { color:var(--dim); text-decoration:line-through; }
+  .swatch { flex:none; display:inline-block; width:10px; height:10px; border-radius:50%; }
+  .tip { position:absolute; z-index:2; pointer-events:none; max-width:min(420px, 100%); padding:8px 11px; border-radius:8px; font-size:12px; line-height:1.5;
+    white-space:nowrap; background:var(--raised); border:1px solid var(--edge); box-shadow:0 6px 24px rgba(0,0,0,.28); }
+  .tip .title { font-weight:650; margin-bottom:2px; }
+  .tip .row { display:flex; gap:18px; justify-content:space-between; }
+  .tip .swatch { width:8px; height:8px; margin-right:7px; }
+  .tip .value { font-variant-numeric:tabular-nums; font-weight:600; }
+  #table { margin-top:26px; overflow-x:auto; }
+  #table td:first-child { overflow-wrap:anywhere; }
+  #table tbody tr:hover td { background:var(--soft); }
+  .note { display:grid; grid-template-columns:auto 1fr; gap:6px 12px; align-items:baseline; margin:26px 0 18px; font-size:12px; color:var(--dim); }
+  .note code { font-size:12px; color:var(--fg); overflow-wrap:anywhere; }
+  .note button { font-size:12px; line-height:18px; padding:0 7px; margin-left:6px; }
+  .period { position:absolute; top:2px; right:6px; font-size:30px; font-weight:650; color:var(--fg);
+    opacity:.4; pointer-events:none; font-variant-numeric:tabular-nums; }
+  .period.bottom { top:auto; bottom:30px; right:14px; }
+  .player { display:flex; gap:16px; align-items:start; margin:0 0 10px; }
+  .player button { flex:none; width:76px; }
+  .timeline { position:relative; flex:1; min-width:0; padding:14px 8px 0 0; cursor:pointer; user-select:none; border-radius:6px; }
+  .timeline .track { position:relative; height:4px; border-radius:2px; background:var(--line); }
+  .timeline .done { height:100%; border-radius:2px; background:var(--accent); }
+  .timeline .knob { position:absolute; top:-5px; width:14px; height:14px; border-radius:50%; background:var(--accent);
+    transform:translateX(-50%); box-shadow:0 0 0 2px var(--bg); }
+  .timeline[data-playing="yes"] .knob { box-shadow:0 0 0 2px var(--bg), 0 0 0 4px ${colors.accent}55; }
+  .timeline .labels { position:relative; height:22px; font-size:11px; color:var(--dim); }
+  .timeline .labels span { position:absolute; top:6px; transform:translateX(-50%); white-space:nowrap; }
+  .timeline .labels span:first-child { transform:none; }
+  .timeline .labels span:last-child { transform:translateX(-100%); }
+  @media (max-width:560px) {
+    main { padding:16px 16px 40px; }
+    .card { border:none; border-radius:0; padding:0; }
+    .tools { margin-left:-8px; }
+    /* One line of types that scrolls sideways, rather than three lines before the chart. */
+    .also { flex-wrap:nowrap; overflow-x:auto; margin:12px -16px; padding:0 16px; scrollbar-width:none; }
+    .timeline .labels span:not(:first-child):not(:last-child) { display:none; }
+  }
+`;
+}
+
+/** The line that draws this chart in the terminal. */
+const typed = (args) => `chart ${args}`;
 
 /**
  * The whole document.
@@ -250,76 +339,6 @@ export function keysLine(animated = false, axes = { y: true, x: true }) {
  * of shapes says little to a screen reader, and a window that shows nothing until a script runs
  * shows nothing if the script does not.
  */
-/**
- * The charts worth trying next, as links that say the command each one is.
- *
- * A link rather than a button: following one is a drill-down like clicking a mark, so Escape
- * comes back, and reading one shows how to ask for that chart in the terminal next time.
- */
-export function alsoLine(related = []) {
-  if (!related.length) return '';
-  return `Also: ${related
-    .map((entry) => `<a href="#" data-args="${escape(entry.args)}">${escape(entry.label)}</a>`)
-    .join(' · ')}`;
-}
-
-/** The page's CSS, apart from the page so a window can take a new theme without a new page. */
-export function styles(colors, height) {
-  return `  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
-  body { margin:0; background:${colors.background}; color:${colors.foreground};
-    font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif; }
-  main { max-width:960px; margin:0 auto; padding:24px 24px 40px; }
-  h1 { font-size:18px; font-weight:600; margin:0 0 2px; }
-  .sub { color:${colors.dim}; margin:0 0 14px; }
-  .frame { position:relative; height:${height}px;
-    /* Every gesture inside the chart is the chart's: the edge resize, an axis drag, the
-       wheel and the pinch. The rest of the page still scrolls under a finger. */
-    touch-action:none; }
-  /* The bottom edge of the frame is its resize handle: held there, it changes height, and the
-     chart's own text is not dragged into a selection while it moves. */
-  .frame.holding { cursor:ns-resize; user-select:none; }
-  /* The axis strips carry this too, for the day the frame's own rule is not enough. */
-  [data-axis] { touch-action:none; }
-  svg.chart { display:block; width:100%; height:100%; overflow:visible; }
-  svg.chart :focus { outline:none; }
-  .legend { display:flex; flex-wrap:wrap; gap:4px 16px; list-style:none; margin:0 0 12px; padding:0; font-size:12px; }
-  .legend li { display:flex; align-items:center; gap:6px; cursor:pointer; user-select:none; border-radius:3px; }
-  .legend li:focus-visible { outline:2px solid ${colors.foreground}; outline-offset:2px; }
-  .swatch { display:inline-block; width:10px; height:10px; border-radius:50%; }
-  table { border-collapse:collapse; margin-top:22px; font-size:13px; width:100%; }
-  th { font-weight:500; text-align:left; color:${colors.dim}; padding-bottom:4px; }
-  th.n, td.n { text-align:right; font-variant-numeric:tabular-nums; }
-  td { padding:1px 0; }
-  .note, .keys { color:${colors.dim}; margin:18px 0 0; font-size:12px; }
-  .back { display:inline-block; margin:0 0 6px; font-size:13px; color:${colors.dim}; text-decoration:none; }
-  .back:hover, .back:focus-visible { color:${colors.foreground}; text-decoration:underline; }
-  .back:focus-visible { outline:2px solid ${colors.foreground}; outline-offset:2px; border-radius:2px; }
-  .also { color:${colors.dim}; margin:8px 0 10px; font-size:12px; }
-  .also { line-height:1.9; }
-  /* A link is a command, so it is never broken across lines in the middle of an option. */
-  .also a { color:${colors.foreground}; text-decoration:underline; text-decoration-color:${colors.dim};
-    text-underline-offset:2px; white-space:nowrap; }
-  .also a:focus-visible { outline:2px solid ${colors.foreground}; outline-offset:2px; border-radius:2px; }
-  .keys { margin-top:4px; }
-  .warn { color:${colors.foreground}; margin:0 0 12px; font-size:13px; }
-  .mixed { color:${colors.foreground}; margin:-8px 0 12px; font-size:12px; border-left:2px solid ${colors.accent}; padding-left:8px; }
-  code { color:${colors.foreground}; }
-  .period { position:absolute; top:2px; right:6px; font-size:30px; font-weight:600; color:${colors.foreground};
-    opacity:.4; pointer-events:none; font-variant-numeric:tabular-nums; }
-  .period.bottom { top:auto; bottom:30px; right:14px; }
-  .timeline { position:relative; margin:10px 0 4px; padding:6px 0 0; cursor:pointer; user-select:none; }
-  .timeline .track { position:relative; height:4px; border-radius:2px; background:${colors.dim}44; }
-  .timeline .done { height:100%; border-radius:2px; background:${colors.accent}; }
-  .timeline .knob { position:absolute; top:-5px; width:14px; height:14px; border-radius:50%; background:${colors.accent};
-    transform:translateX(-50%); box-shadow:0 0 0 2px ${colors.background}; }
-  .timeline[data-playing="yes"] .knob { box-shadow:0 0 0 2px ${colors.background}, 0 0 0 4px ${colors.accent}55; }
-  .timeline .labels { position:relative; height:18px; font-size:11px; color:${colors.dim}; }
-  .timeline .labels span { position:absolute; top:5px; transform:translateX(-50%); white-space:nowrap; }
-  .timeline .labels span:first-child { transform:none; }
-  .timeline .labels span:last-child { transform:translateX(-100%); }
-`;
-}
-
 export function page({ report, colors, title, command, kind, options = {}, args = '', related = [], module, scripts = [] }) {
   const view = viewOf({ report, colors, title, kind, options });
   const data = JSON.stringify({ report, colors, kind, options, title, command, args, related })
@@ -331,17 +350,23 @@ ${styles(colors, view.height)}</style></head>
 <body>
 <main>
   <a href="#" class="back" id="back" hidden></a>
-  <h1 id="heading">${escape(title)}</h1>
-  <p class="sub" id="sub">${escape(view.sub)}</p>
-  <p class="mixed" id="mixed"${view.mixed ? '' : ' hidden'}>${escape(view.mixed || '')}</p>
-  <p class="warn" id="warn" hidden></p>
-  <div id="legend" hidden></div>
-  <div class="frame"><svg class="chart" id="chart" role="img" aria-label="${escape(title)}"></svg></div>
-  <div class="timeline" id="timeline" hidden></div>
-  <p class="also" id="also"${related.length ? '' : ' hidden'}>${alsoLine(related)}</p>
+  <div class="head">
+    <div><h1 id="heading">${escape(title)}</h1>
+    <p class="sub" id="sub">${escape(view.sub)}</p></div>
+    <div class="tools" id="tools" role="toolbar" aria-label="the chart"><button class="quiet" id="reset" title="put the zoom and the axes back (0)">Reset view</button><button class="quiet" id="save-svg" title="save the chart as an SVG (s)">Save SVG</button><button class="quiet" id="save-png" title="save the chart as a PNG (p)">Save PNG</button></div>
+  </div>
+  <p class="notice mixed" id="mixed"${view.mixed ? '' : ' hidden'}>${escape(view.mixed || '')}</p>
+  <p class="notice bad" id="warn" role="status" hidden></p>
+  <nav class="also" id="also" aria-label="the same numbers as another chart"${related.length ? '' : ' hidden'}>${alsoLine(related, kind || '')}</nav>
+  <div class="card">
+    <div class="player" id="player" hidden><button id="play"></button><div class="timeline" id="timeline" hidden></div></div>
+    <div id="legend" hidden></div>
+    <div class="frame"><svg class="chart" id="chart" role="img" aria-label="${escape(title)}"></svg></div>
+  </div>
   <div id="table">${view.table}</div>
-  <p class="note">from hledger's own numbers: <code id="command">${escape(command)}</code></p>
-  <p class="keys" id="keys">${escape(keysLine(view.draw === 'animate', axesFor(view.draw)))}</p>
+  <div class="note"><span>This chart</span><span><code id="typed">${escape(typed(args))}</code><button class="quiet" data-copy="typed">Copy</button></span>
+  <span>Its numbers</span><span><code id="command">${escape(command)}</code><button class="quiet" data-copy="command">Copy</button></span></div>
+  <p class="keys" id="keys">${keyRow(keysOf(view.draw === 'animate', axesFor(view.draw)))}</p>
 </main>
 <script type="application/json" id="chart-data">${data}</script>
 ${scripts.map((src) => `<script src="${escape(src)}"></script>`).join('\n')}
@@ -395,12 +420,17 @@ export function mount(root = document) {
   const also = root.getElementById('also');
   const mixed = root.getElementById('mixed');
   const line = root.getElementById('timeline');
+  const playerBox = root.getElementById('player');
+  const playButton = root.getElementById('play');
   const keysNote = root.getElementById('keys');
   const reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   let playing = null;
 
   if (!window.d3) {
     show(warn, 'The chart library did not load, so this is the numbers alone.');
+    root.getElementById('tools').hidden = true;
+    root.querySelector('.card').hidden = true;
+    also.hidden = true;
     return;
   }
 
@@ -444,7 +474,7 @@ export function mount(root = document) {
     event.preventDefault();
     back();
   });
-  let tip = tooltip(holder, data.colors);
+  let tip = tooltip(holder);
   let view = { hidden: new Set() };
   // What `contain` grew the frame to for the picture it measured: none until one has been,
   // and none again for a new picture, which has not been measured yet.
@@ -478,7 +508,7 @@ export function mount(root = document) {
     if (busy) return;
     busy = true;
     tip.hide();
-    show(warn, `Reading chart ${args}…`);
+    show(warn, `Reading chart ${args}…`, true);
     const answer = await requery(args);
     busy = false;
     if (!answer) {
@@ -527,7 +557,7 @@ export function mount(root = document) {
     for (const entry of [state, ...stack.map((previous) => previous.state)]) entry.colors = colors;
     root.getElementById('style').textContent = styles(colors, holder.getBoundingClientRect().height);
     tip.remove();
-    tip = tooltip(holder, colors);
+    tip = tooltip(holder);
     hooks.tip = tip;
     draw();
   }
@@ -540,6 +570,9 @@ export function mount(root = document) {
       return follow(drill(parsed.error ? { type: 'line', query: [], options: {} } : parsed, account));
     },
   };
+
+  const settleTools = oneStop(root.getElementById('tools'));
+  const settleTypes = oneStop(also);
 
   // One listener for the links, since they are rewritten on every redraw.
   also.addEventListener('click', (event) => {
@@ -619,6 +652,7 @@ export function mount(root = document) {
     playing = player({
       holder,
       line,
+      button: playButton,
       play: shown.play,
       reduced,
       paint(frame) {
@@ -649,7 +683,7 @@ export function mount(root = document) {
       // Keep the keyboard where it was, on the entry just toggled.
       const entry = [...legendBox.querySelectorAll('li')].find((item) => item.textContent === label);
       if (entry) entry.focus();
-    }, state.colors);
+    });
   }
 
   function draw() {
@@ -658,14 +692,15 @@ export function mount(root = document) {
       playing = null;
     }
     const shown = viewOf(state);
-    keysNote.textContent = keysLine(shown.draw === 'animate', axesFor(shown.draw));
+    playerBox.hidden = shown.draw !== 'animate';
     heading.textContent = state.title;
     document.title = `hledger: ${state.title}`;
     sub.textContent = shown.sub;
     command.textContent = state.command;
+    root.getElementById('typed').textContent = typed(state.args);
     table.innerHTML = shown.table;
     show(mixed, shown.mixed);
-    also.innerHTML = alsoLine(state.related || []);
+    also.innerHTML = alsoLine(state.related || [], state.kind || '');
     also.hidden = !(state.related || []).length;
     // A new picture has not been measured yet, so the grown height was the last one's.
     grown = null;
@@ -678,45 +713,71 @@ export function mount(root = document) {
     } else {
       paint(shown);
     }
+    const axes = axesFor(shown.draw);
+    keysNote.innerHTML = keyRow(keysOf(shown.draw === 'animate', axes, controls));
+    root.getElementById('reset').hidden = !(controls.reset || axes.y || axes.x);
+    settleTools();
+    settleTypes();
+  }
+
+  /** Put the zoom and the axes back, and an animation to its first period. */
+  function reset() {
+    const scaled = view.xDomain || view.yDomain;
+    view.xDomain = null;
+    view.yDomain = null;
+    if (controls.reset) controls.reset();
+    // The zoom's reset draws itself, as it always did; an axis override is drawn again
+    // only when there was one to clear.
+    if (scaled) {
+      view.transform = null;
+      paint();
+    }
+  }
+
+  function savePicture(format) {
+    // The picture says what the page around it said: the subtitle, and the legend for
+    // what is still shown.
+    const shown = viewOf(state);
+    const items = (shown.items || []).filter((item) => !view.hidden.has(item.label));
+    save(svg, state.colors, state.title, format, { subtitle: sub.textContent || shown.sub, items })
+      .catch((error) => show(warn, error && error.message ? error.message : String(error)));
+  }
+
+  root.getElementById('reset').addEventListener('click', reset);
+  root.getElementById('save-svg').addEventListener('click', () => savePicture('svg'));
+  root.getElementById('save-png').addEventListener('click', () => savePicture('png'));
+  playButton.addEventListener('click', () => { if (controls.play) controls.play(); });
+  for (const button of root.querySelectorAll('[data-copy]')) {
+    button.addEventListener('click', async () => {
+      const text = root.getElementById(button.dataset.copy);
+      try {
+        await window.navigator.clipboard.writeText(text.textContent);
+        button.textContent = 'Copied';
+      } catch {
+        // Copying was refused, so the text is left selected for the person to copy.
+        window.getSelection().selectAllChildren(text);
+        button.textContent = 'Selected';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 1600);
+    });
   }
 
   window.addEventListener('keydown', (event) => {
     const action = keyFor(event);
     if (!action) return;
-    // Space plays an animation; anywhere else, and on a mark that took it to open its account,
-    // it is left alone.
-    if (action === 'play' && (event.defaultPrevented || !controls.play)) return;
+    // Space plays an animation; anywhere else, and on a mark or a button that took it for
+    // itself, it is left alone.
+    if (action === 'play' && (event.defaultPrevented || !controls.play || event.target.closest('button'))) return;
     // A key typed into something editable is not a command, should the page ever have one.
     if (event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
     event.preventDefault();
-    if (action === 'back') {
-      // Escape undoes the last drill-down, as the link above the title and the browser's Back do.
-      back();
-      return;
-    }
+    // Escape undoes the last drill-down, as the link above the title and the browser's Back do.
+    if (action === 'back') back();
     if (action === 'previous' && controls.step) controls.step(-1);
     if (action === 'next' && controls.step) controls.step(1);
-    if (action === 'reset') {
-      const scaled = view.xDomain || view.yDomain;
-      view.xDomain = null;
-      view.yDomain = null;
-      if (controls.reset) controls.reset();
-      // The zoom's reset draws itself, as it always did; an axis override is drawn again
-      // only when there was one to clear.
-      if (scaled) {
-        view.transform = null;
-        paint();
-      }
-    }
-    if (action === 'play' && controls.play) controls.play();
-    if (action === 'save-svg' || action === 'save-png') {
-      // The picture says what the page around it said: the subtitle, and the legend for
-      // what is still shown.
-      const shown = viewOf(state);
-      const items = (shown.items || []).filter((item) => !view.hidden.has(item.label));
-      save(svg, state.colors, state.title, action === 'save-svg' ? 'svg' : 'png', { subtitle: sub.textContent || shown.sub, items })
-        .catch((error) => show(warn, error && error.message ? error.message : String(error)));
-    }
+    if (action === 'reset') reset();
+    if (action === 'play') controls.play();
+    if (action === 'save-svg' || action === 'save-png') savePicture(action.slice(5));
   });
 
   // A new size is a new layout, so the chart is redrawn rather than stretched.
@@ -840,8 +901,10 @@ export function mount(root = document) {
   draw();
 }
 
-function show(element, message) {
+/** Say something, or nothing. What is under way floats, so the chart does not jump for it. */
+function show(element, message, busy = false) {
   if (!element) return;
   element.textContent = message || '';
   element.hidden = !message;
+  if (element.id === 'warn') element.className = busy ? 'toast busy' : 'notice bad';
 }

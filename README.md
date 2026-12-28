@@ -202,12 +202,13 @@ an account's type is, so `revenues`, or a journal in another language that decla
 is charted the same way. `--pivot payee` (or a tag) breaks any balance chart
 down by payee, and clicking a payee opens its spending month by month.
 
-The window has no buttons or fields. What is drawn comes from the command; under it, an
-"Also" line links the same query as the other types, written as the line it is. Everything
-else is done to the chart: hover a mark for its numbers, click a legend entry to take a
-series out and put it back, scroll to zoom, drag to pan, double-click to reset, and click
-a mark to chart that account over time. Tab then Enter does the same from the keyboard, `s`
-and `p` save the chart as SVG or PNG, and Escape or the browser's Back goes back.
+What is drawn comes from the command. Above the chart are the same numbers as the other
+types, one click away, and under the table is the line that draws this chart, to copy.
+Everything else is done to the chart: hover a mark for its numbers, click a legend entry to
+take a series out and put it back, scroll to zoom, drag to pan, double-click to reset, and
+click a mark to chart that account over time. Tab then Enter does the same from the keyboard.
+Resetting, playing an animation and saving as SVG or PNG have a button and a key (`0`, Space,
+`s` and `p`), and Escape or the browser's Back goes back.
 
 An open chart is drawn again when the journal changes, keeping the zoom and the series you
 took out.
@@ -219,7 +220,7 @@ what to type. `chart?` explains each type and option; Tab after `chart` lists th
 
 `edit` opens a loaded journal in a window, with syntax highlighting, and saves it back to
 the folder an `open` granted. Files from anywhere else are read-only, and the editor says
-so rather than losing the work.
+so rather than losing the work. Ctrl+F finds in the file.
 
 ### reconcile
 
@@ -241,8 +242,8 @@ no rate to convert them with. The note names the command that counts another one
 
 A sticky bar keeps the next step and the numbers in reach while a long list scrolls: the
 statement's date, the closing balance you type, and the **difference** between that and the
-cleared balance. Opening and the cleared balance, run to the statement date, sit under them
-in small text. The date defaults to **today**, the date of the statement you are holding.
+cleared balance. Opening and the cleared balance, run to the statement date, sit beside them,
+and a line under the bar fills as the lines are ticked. The date defaults to **today**, the date of the statement you are holding.
 When everything up to that date is already cleared, the next step says so and asks only for
 the closing balance. Problems and hints sit in one list under the bar, one line each.
 
@@ -307,9 +308,9 @@ Two quiet options sit above the bar, and both are remembered:
   first line where they part is found. Lines that match are asserted when you finish. Off,
   nothing typed there is written.
 
-There is no column for whether a line is cleared: a ticked line is tinted, and its state
-is in the line's name for a screen reader rather than in a word on it. Pending and not
-counted do carry small words, because a colour cannot say those. `e` edits a transaction
+Each line has a box, ticked when it is cleared; a click anywhere on the line ticks it.
+Pending and not counted carry small words, because a box cannot say those. On a phone each
+line is two rows of text rather than a table wider than the screen. `e` edits a transaction
 as journal text (empty deletes
 it), `n` adds a new one at the end, and `i` adds one after the line with the cursor. To
 change a date, click it and edit it in place (`d` on the focused line), or step to a

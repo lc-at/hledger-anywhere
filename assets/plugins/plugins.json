@@ -252,7 +252,7 @@
             ],
             [
               "timeline",
-              "click under an animation to go to that period"
+              "click above an animation to go to that period"
             ],
             [
               "hover, Tab",
@@ -263,8 +263,8 @@
               "that account over time, in the same period"
             ],
             [
-              "Also:",
-              "the same query as the other types, a click away"
+              "types on top",
+              "the same query as another chart, a click away"
             ],
             [
               "Esc",
@@ -288,7 +288,7 @@
             ],
             [
               "s, p",
-              "save the chart as SVG, or as PNG"
+              "save the chart as SVG, or as PNG; the buttons do too"
             ]
           ]
         }
@@ -351,6 +351,10 @@
             [
               "Ctrl+S, Cmd+S",
               "save the file back to disk, if it came from an open folder"
+            ],
+            [
+              "Ctrl+F",
+              "find in the file; Enter and Shift+Enter step through the matches"
             ]
           ]
         }

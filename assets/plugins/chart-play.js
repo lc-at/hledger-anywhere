@@ -14,7 +14,7 @@
  * is the exception on purpose: its bars swap places as they overtake, gliding between ranks.
  *
  * `timeline` and everything it returns are pure and tested in node; `player` is the DOM half:
- * the clock, the timeline under the chart, and the keys.
+ * the clock, the timeline over the chart, and the keys.
  */
 
 import { counted, format, palette, percent, seriesTotal, shape, trimmed, sideOf } from './chart-data.js';
@@ -237,14 +237,14 @@ function rowTable(rows, unit) {
  * pointer. Starts playing at once unless the reader asked for reduced motion, in which case it
  * waits for Space. Returns the controls the window's keys call.
  */
-export function player({ holder, line, play, paint, onPeriod, document = holder.ownerDocument, reduced = false }) {
+export function player({ holder, line, button, play, paint, onPeriod, document = holder.ownerDocument, reduced = false }) {
   // The period is written large in a corner the chart leaves empty: a race's bars grow from
   // the left and are longest at the top, so its corner is the bottom right.
   const last = play.periods.length - 1;
   const badge = document.createElement('div');
   badge.className = play.corner === 'bottom' ? 'period bottom' : 'period';
   holder.appendChild(badge);
-  const scrub = buildTimeline(line, play.periods);
+  const scrub = buildTimeline(line, play.periods, button);
   let position = 0;
   let playing = false;
   let started = 0;
@@ -326,10 +326,10 @@ export function player({ holder, line, play, paint, onPeriod, document = holder.
 }
 
 /**
- * The timeline under the chart: one tick per period, the ones that fit labelled, and a marker
+ * The timeline over the chart: one tick per period, the ones that fit labelled, and a marker
  * where the clock is. A click on it goes to that period. It is a slider to assistive technology.
  */
-function buildTimeline(line, periods) {
+function buildTimeline(line, periods, button) {
   const document = line.ownerDocument;
   line.replaceChildren();
   line.hidden = false;
@@ -372,6 +372,8 @@ function buildTimeline(line, periods) {
       line.setAttribute('aria-valuenow', String(Math.round(position)));
       line.setAttribute('aria-valuetext', `${periods[Math.round(position)]}${playing ? ', playing' : ''}`);
       line.dataset.playing = playing ? 'yes' : 'no';
+      const word = playing ? 'Pause' : position >= periods.length - 1 ? 'Replay' : 'Play';
+      if (button && button.textContent !== word) button.textContent = word;
     },
   };
 }

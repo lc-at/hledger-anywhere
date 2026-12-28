@@ -48,59 +48,31 @@ export function keyFor(event) {
  * account name can never become markup. It is positioned inside the chart's frame and flipped
  * to the other side of the pointer near an edge, so it is never cut off by the window.
  */
-export function tooltip(frame, colors) {
+export function tooltip(frame) {
   const element = frame.ownerDocument.createElement('div');
   element.className = 'tip';
   element.setAttribute('role', 'status');
   element.setAttribute('aria-live', 'polite');
   element.hidden = true;
-  Object.assign(element.style, {
-    position: 'absolute',
-    pointerEvents: 'none',
-    background: colors.foreground,
-    color: colors.background,
-    padding: '6px 9px',
-    borderRadius: '4px',
-    font: '12px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif',
-    whiteSpace: 'nowrap',
-    zIndex: '2',
-    maxWidth: '420px',
-  });
   frame.appendChild(element);
 
   return {
     show({ title, rows = [] }, x, y) {
       element.replaceChildren();
-      if (title) {
-        const heading = frame.ownerDocument.createElement('div');
-        heading.textContent = title;
-        heading.style.fontWeight = '600';
-        element.appendChild(heading);
-      }
+      const add = (parent, tag, className, text = '') => {
+        const node = frame.ownerDocument.createElement(tag);
+        node.className = className;
+        node.textContent = text;
+        parent.appendChild(node);
+        return node;
+      };
+      if (title) add(element, 'div', 'title', title);
       for (const row of rows) {
-        const line = frame.ownerDocument.createElement('div');
-        line.style.display = 'flex';
-        line.style.gap = '10px';
-        line.style.justifyContent = 'space-between';
-        const name = frame.ownerDocument.createElement('span');
-        if (row.colour) {
-          const swatch = frame.ownerDocument.createElement('span');
-          Object.assign(swatch.style, {
-            display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%',
-            background: row.colour, marginRight: '6px', verticalAlign: 'baseline',
-            boxShadow: `0 0 0 1px ${colors.background}`,
-          });
-          name.appendChild(swatch);
-        }
-        name.appendChild(frame.ownerDocument.createTextNode(row.label));
-        line.appendChild(name);
-        if (row.value !== undefined) {
-          const value = frame.ownerDocument.createElement('span');
-          value.textContent = row.value;
-          value.style.fontVariantNumeric = 'tabular-nums';
-          line.appendChild(value);
-        }
-        element.appendChild(line);
+        const line = add(element, 'div', 'row');
+        const name = add(line, 'span', 'name');
+        if (row.colour) add(name, 'span', 'swatch').style.background = row.colour;
+        name.append(row.label);
+        if (row.value !== undefined) add(line, 'span', 'value', row.value);
       }
       element.hidden = false;
       const box = frame.getBoundingClientRect();
@@ -125,9 +97,9 @@ export function tooltip(frame, colors) {
  *
  * Clicking an entry, or Enter or Space on it, hides that series and redraws; the chart rescales
  * to what is left, which is the reason to hide one. An entry is a list item with a switch role
- * rather than a button: it is part of the chart, and the window has no controls of its own.
+ * rather than a button: it is part of the chart.
  */
-export function legend(container, items, hidden, onToggle, colors) {
+export function legend(container, items, hidden, onToggle) {
   container.replaceChildren();
   if (!items || items.length <= 1) {
     container.hidden = true;
@@ -149,10 +121,6 @@ export function legend(container, items, hidden, onToggle, colors) {
     swatch.style.boxShadow = `inset 0 0 0 1.5px ${item.colour}`;
     entry.appendChild(swatch);
     entry.appendChild(container.ownerDocument.createTextNode(item.label));
-    if (off) {
-      entry.style.color = colors.dim;
-      entry.style.textDecoration = 'line-through';
-    }
     const toggle = () => onToggle(item.label);
     entry.addEventListener('click', toggle);
     entry.addEventListener('keydown', (event) => {

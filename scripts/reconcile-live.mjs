@@ -578,7 +578,7 @@ export async function liveChecks(tab, check) {
     await settled(entry, 3);
     await tab.until("!document.getElementById('status').classList.contains('busy')", 10000);
     const sums = await tab.eval("document.getElementById('figures').innerText");
-    const balance = /cleared to 2026-01-31 ([\d,.]+) IDR/.exec(sums);
+    const balance = /Cleared to 2026-01-31\s+([\d,.]+) IDR/.exec(sums);
     await tab.eval(`(() => { document.getElementById('balance').value = ${JSON.stringify(balance ? balance[1] : '0')}; document.getElementById('balance').dispatchEvent(new Event('input')) })()`);
     await tab.eval("document.getElementById('finish').click()");
     await tab.until("Boolean(document.getElementById('apply')) || /Nothing|not ticked/.test(document.getElementById('preview').textContent)", 10000);

@@ -49,6 +49,7 @@ import { makeHost, tell, windows } from './host.mjs';
 
 import { page as editPage } from '../assets/plugins/edit-window.js';
 import { alsoLine } from '../assets/plugins/chart-window.js';
+import { keyRow } from '../assets/plugins/window-kit.js';
 import { FALLBACK_COLORS, beside, colorsOf, escape, isLight, mix, shell } from '../assets/plugins/window-kit.js';
 import {
   CUSTOM,
@@ -68,7 +69,7 @@ import {
 } from '../assets/plugins/chart-d3.js';
 import {
   headline,
-  keysLine,
+  keysOf,
   modelFor,
   page,
   tableView,
@@ -157,8 +158,8 @@ const ranking = read(RANKING_CSV);
   check('a word with a space is quoted, and one without is not', quote('last year') === '"last year"' && quote('2026') === '2026', '');
   check('command and parse agree', command(parse('line food')) === 'balance food -M -O csv', '');
   check('the links are escaped, and say their command',
-    alsoLine([{ label: 'chart <x>', args: 'a"b' }]) === 'Also: <a href="#" data-args="a&quot;b">chart &lt;x&gt;</a>' && alsoLine([]) === '',
-    alsoLine([{ label: 'chart <x>', args: 'a"b' }]));
+    alsoLine([{ type: 'pie', label: 'chart <x>', args: 'a"b' }], 'bar') === '<span aria-current="true">bar</span><a href="#" data-args="a&quot;b" title="chart &lt;x&gt;">pie</a>' && alsoLine([]) === '',
+    alsoLine([{ type: 'pie', label: 'chart <x>', args: 'a"b' }], 'bar'));
 }
 
 // ------------------------------------------------------------------ reading hledger
@@ -327,6 +328,7 @@ check('an axis label is short: $1,200, $12.5k, $1.5M',
     heightFor('bar', { rows: new Array(20).fill({}) }) > heightFor('bar', { rows: new Array(3).fill({}) }), '');
 }
 
+const keysLine = (...of) => keysOf(...of).map((key) => key.join(' ')).join(' · ');
 check('the keys are the ones the footer lists',
   keyFor({ key: 'Escape' }) === 'back' && keyFor({ key: 'ArrowLeft' }) === 'previous'
   && keyFor({ key: 'ArrowRight' }) === 'next' && keyFor({ key: '0' }) === 'reset'
@@ -375,14 +377,14 @@ check('an amount is written as a person writes it', format(money('-$1234.56')) =
     scripts: ['/plugins/vendor/d3/d3.min.js'],
   });
   // The whole point of this round: the chart is the chart.
-  check('the window has no buttons', !html.includes('<button'), '');
+  check('what a key does to the chart, a button does too', ['reset', 'save-svg', 'save-png', 'play'].every((id) => html.includes(`<button`) && html.includes(`id="${id}"`)), '');
   check('no fields', !html.includes('<input') && !html.includes('<select'), '');
   check('and nothing hidden behind a disclosure', !html.includes('<details'), '');
   check('it has an svg to draw on', html.includes('<svg class="chart" id="chart"') && !html.includes('<canvas'), '');
   check('it loads D3, and only D3', html.includes('/plugins/vendor/d3/d3.min.js')
     && !/chart\.umd|hammer|chartjs-plugin-zoom/.test(html), '');
   check('a legend has somewhere to go', html.includes('id="legend"'), '');
-  check('and the keys are written under the chart', html.includes(keysLine()), '');
+  check('and the keys are written under the chart', html.includes(keyRow(keysOf())), '');
   check('and then the module that mounts it', html.includes('chart-window.js') && html.includes('mount()'), '');
   check('the numbers are in the page already, not left to a script', html.includes('<table') && html.includes('2024-02'), '');
   check('with the heading and the range above them', html.includes('spending') && html.includes('3 periods'), '');
@@ -469,10 +471,10 @@ function stub({ hledger = async () => MONTHLY_CSV, files = [{ path: 'journal.jou
   check('it asks hledger for the query, monthly', log.asked[0] === 'balance expenses -M -O csv', log.asked[0]);
   check('it serves its window a function for a click to ask through', typeof windows.at(-1).served.requery === 'function', '');
   check('and says what it drew', log.said[0] === 'chart: line of 3 accounts over 3 periods, the last $1,286.40, up $86.40, in a new window.', log.said[0]);
-  check('the page it wrote is the chart', last().includes('<svg class="chart"') && !last().includes('<button'), '');
+  check('the page it wrote is the chart', last().includes('<svg class="chart"') && last().includes('id="typed">chart line expenses<'), '');
   check('and it loads D3 from beside the plugin', last().includes('vendor/d3/d3.min.js') && !last().includes('chart.umd'), '');
   check('the page carries the line, for following marks from, and its related charts',
-    last().includes('"args":"line expenses"') && last().includes('Also: <a href="#" data-args="stacked expenses">chart stacked expenses</a>'), '');
+    last().includes('"args":"line expenses"') && last().includes('<a href="#" data-args="stacked expenses" title="chart stacked expenses">stacked</a>'), '');
 }
 
 {
@@ -741,6 +743,7 @@ const TREE_MONTHS = [
     played.draw === 'animate' && /^3 periods, 2024-01 to 2024-03; /.test(played.sub) && played.play.periods.length === 3, played.sub);
   check('one period has nothing to play, so it is drawn still', viewOf({ report: ranking, colors: COLORS, title: 't', kind: 'pie', options: { animate: true } }).draw === 'doughnut', '');
   check('the keys say Space plays', keysLine(true).startsWith('Space play, pause') && !keysLine().includes('Space'), keysLine(true));
+  check('and a chart that cannot step or zoom does not claim it can', !/periods|reset/.test(keysLine(false, {}, {})), keysLine(false, {}, {}));
   check('parsing an animated treemap keeps every period', parseReport('treemap', TREE_MONTHS, { animate: true }).periods.length === 3
     && parseReport('treemap', TREE_MONTHS).rows.length === 3, '');
 }
@@ -1745,7 +1748,7 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
     && !log.said.some((line) => /[`\u2014]/.test(line)), JSON.stringify(log.said));
   check('the page loads Ace from beside the plugin, and the file travels in the page',
     last().includes('vendor/ace/ace.js') && last().includes('2024-01-01 opening'), '');
-  check('a writable file says how to save it', last().includes('Ctrl+S or Cmd+S saves it to disk'), '');
+  check('a writable file says how to save it', last().includes('id="save"') && last().includes('Ctrl+S or Cmd+S'), '');
 
   await windows.at(-1).served.save('changed\n');
   check('the window saves through the plugin, to the file it opened',
@@ -1757,7 +1760,7 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
   await Edit.run('uploaded.journal', host);
   check('a named file opens, and one from an upload is read-only, and says why',
     log.said.some((line) => line === 'edit: uploaded.journal in a new window, read-only.')
-    && last().includes('read-only: this file came from an upload'), JSON.stringify(log.said));
+    && last().includes('read-only: this file did not come from an opened folder'), JSON.stringify(log.said));
   check('its contents cannot close the script they travel in',
     !last().includes('; </script>') && last().includes('\\u003c/script>'), '');
 }
