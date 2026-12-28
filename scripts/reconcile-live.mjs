@@ -97,7 +97,7 @@ const body = (request) => new Promise((resolve) => {
 function livePage({ name, theme, writable, args, colors }) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>live</title></head><body><p>starting the plugin</p>
 <script type="module">
-import { makeHost } from '/host.mjs';
+import { makeHost, windows } from '/host.mjs';
 const space = ${JSON.stringify(name)};
 const writable = ${JSON.stringify(writable)};
 const post = async (path, value) => (await fetch(path + '?space=' + space, { method: 'POST', body: JSON.stringify(value) })).json();
@@ -140,6 +140,7 @@ const host = makeHost({
   window: () => ({ write(html) { document.open(); document.write(html); document.close(); }, close() {} }),
 });
 Object.defineProperty(window, 'opener', { configurable: true, value: window });
+window.hledgerPlugins = { connect: () => windows.at(-1).connect() };
 const { default: reconcile } = await import('/plugins/reconcile.js');
 await reconcile.run(${JSON.stringify(args)}, host);
 </script></body></html>`;

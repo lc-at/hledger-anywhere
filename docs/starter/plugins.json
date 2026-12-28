@@ -1,0 +1,17 @@
+{
+  "manifest": 1,
+  "name": "starter",
+  "plugins": [
+    {
+      "name": "top",
+      "group": "Reports",
+      "summary": "the largest accounts, in a window that keeps up with the journal",
+      "usage": "top [query]",
+      "help": "Lists the ten accounts with the largest balances. Click one for its latest postings.",
+      "examples": [["top type:x", "where the money goes"]],
+      "completes": ["type:x", "expenses"],
+      "module": "./top.js"
+    }
+  ],
+  "files": []
+}

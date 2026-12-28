@@ -1,6 +1,22 @@
 {
   "manifest": 1,
   "name": "hledger-anywhere plugins",
+  "files": [
+    "./chart-args.js",
+    "./chart-d3.js",
+    "./chart-data.js",
+    "./chart-more.js",
+    "./chart-play.js",
+    "./chart-ui.js",
+    "./chart-window.js",
+    "./edit-window.js",
+    "./reconcile-data.js",
+    "./reconcile-overview.js",
+    "./reconcile-window.js",
+    "./window-kit.js",
+    "./vendor/ace/ace.js",
+    "./vendor/d3/d3.min.js"
+  ],
   "themes": [
     {
       "name": "gruvbox",
@@ -64,6 +80,8 @@
         "--top",
         "--sort",
         "--invert",
+        "--total",
+        "--compare",
         "expenses",
         "income",
         "assets",
@@ -72,7 +90,7 @@
       ],
       "module": "./chart.js",
       "usage": "chart [chart options] <type> [hledger arguments]",
-      "help": "Opens a chart of hledger's own numbers in a window of its own. Chart options come first and shape the picture; then the type; then the query, which goes to hledger as you write it, so anything balance takes works there. A chart over time is monthly unless the query names an interval. A one-period chart can be played through every period with --animate. The window shows the command it ran, related charts to follow, and the numbers as a table.",
+      "help": "Opens a chart of hledger's own numbers in a window of its own. Chart options come first and shape the picture; then the type; then the query, which goes to hledger as you write it, so anything balance takes works there. A chart over time is monthly unless the query names an interval. A one-period chart can be played through every period with --animate. The window shows the command it ran, related charts to follow, and the numbers as a table. It is drawn again when the journal changes, keeping your zoom and the series you hid.",
       "sections": [
         {
           "title": "Types",
@@ -181,6 +199,14 @@
             [
               "--invert",
               "flip the sign, so income and liabilities read as positive"
+            ],
+            [
+              "--total",
+              "a line for the sum of the accounts, so assets and liabilities give net worth: line, or bar with an interval"
+            ],
+            [
+              "--compare",
+              "the equally long period before, dashed behind this one: line, or bar with an interval"
             ]
           ]
         },
@@ -249,12 +275,12 @@
               "click to hide or show that series"
             ],
             [
-              "scroll, + -",
+              "scroll",
               "zoom through time; drag to pan"
             ],
             [
               "0, double-click",
-              "reset the zoom"
+              "reset the zoom and the axes"
             ],
             [
               "left, right",
@@ -271,6 +297,14 @@
         [
           "chart cashflow -p 2026",
           "what came in, what went out, what was kept"
+        ],
+        [
+          "chart --total line type:al -H",
+          "net worth, month by month"
+        ],
+        [
+          "chart --compare line -p 2026 expenses",
+          "this year against the last"
         ],
         [
           "chart budget -p 2026-04..2026-10",
@@ -342,8 +376,8 @@
         "--commodity"
       ],
       "module": "./reconcile.js",
-      "usage": "reconcile <account> [--statement DATE] [--balance N]",
-      "help": "Opens a window on an account's postings since its last balance assertion. Already cleared lines are hidden, so it opens on what is left. Lines in another currency are shown but marked as not counted, and the window says which currency it counts and how to count another. The statement date defaults to today. Type the closing balance and tick the lines the statement shows until the difference is zero. On a journal from an open folder every change is written to the file as you make it: the file is read from disk first, so it works beside vim, and hledger checks each write, putting the file back if it fails. The window reads the file again when another program changes it. Finish shows a balance assertion, then writes and checks it. A file not from an open folder keeps its changes in the window.",
+      "usage": "reconcile [account] [--statement DATE] [--balance N]",
+      "help": "With no account, lists the accounts with lines not cleared since their last balance assertion, the longest waiting first; pick one to open it. With one, opens a window on its postings since its last balance assertion. Already cleared lines are hidden, so it opens on what is left. Lines in another currency are shown but marked as not counted, and the window says which currency it counts and how to count another. The statement date defaults to today. Type the closing balance and tick the lines the statement shows until the difference is zero. On a journal from an open folder every change is written to the file as you make it: the file is read from disk first, so it works beside vim, and hledger checks each write, putting the file back if it fails. The window reads the file again when another program changes it. Finish shows a balance assertion, then writes and checks it. A file not from an open folder keeps its changes in the window.",
       "sections": [
         {
           "title": "Options",
@@ -430,6 +464,10 @@
         }
       ],
       "examples": [
+        [
+          "reconcile",
+          "which accounts need it"
+        ],
         [
           "reconcile assets:bank:checking",
           "the statement as of today"

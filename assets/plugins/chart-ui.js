@@ -114,6 +114,9 @@ export function tooltip(frame, colors) {
     hide() {
       element.hidden = true;
     },
+    remove() {
+      element.remove();
+    },
   };
 }
 

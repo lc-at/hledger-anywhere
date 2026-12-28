@@ -141,7 +141,6 @@ function windowFor(name, theme, { library = true } = {}) {
     colors: theme === 'dark' ? DARK : COLORS,
     title: query.title,
     command: query.command,
-    token: 'check',
     kind: query.kind,
     options: query.options,
     args: query.args,
@@ -164,11 +163,11 @@ const ANSWER = {
   related: [],
 };
 
-// The page a window was opened by, stood in for: a chart bridge that records what it was asked
-// and answers with ANSWER, after a moment, as hledger would; and an editor bridge that records
-// what was saved, or refuses the way the app does when the file changed on disk. The reconcile
-// bridge is the plugin's own, published on this window by the page that runs it; the getter
-// hands the window to it, and that page records on it what the check reads back.
+// The page a window was opened by, stood in for: a chart plugin that records what it was asked
+// and answers with ANSWER, after a moment, as hledger would; and an editor that records what
+// was saved, or refuses the way the app does when the file changed on disk. The reconcile
+// plugin is the real one: `__link` is what it serves, put there by the page that runs it, which
+// records on it what the check reads back. `__tell` is the app saying that something changed.
 const OPENER = `
   window.__asked = [];
   window.__previewed = [];
@@ -176,23 +175,24 @@ const OPENER = `
   window.__applied = [];
   window.__saved = [];
   window.__refuse = '';
-  Object.defineProperty(window, 'opener', { configurable: true, value: {
-    __chartBridges: { check: {
-      async requery(args) {
-        window.__asked.push(args);
-        await new Promise((resolve) => setTimeout(resolve, 30));
-        return { ...${JSON.stringify(ANSWER)}, title: args, args };
-      },
-    } },
-    get __reconcileBridges() { return window.__reconcileBridges; },
-    __editBridges: { check: {
-      async save(text) {
-        if (window.__refuse) throw new Error(window.__refuse);
-        window.__saved.push(text);
-        return true;
-      },
-    } },
-  } });
+  window.__answer = null;
+  window.__link = {
+    async requery(args) {
+      window.__asked.push(args);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return { ...${JSON.stringify(ANSWER)}, title: args, args, ...window.__answer };
+    },
+    async save(text) {
+      if (window.__refuse) throw new Error(window.__refuse);
+      window.__saved.push(text);
+      return true;
+    },
+  };
+  window.__heard = { files: [], theme: [] };
+  window.__tell = (event, value) => { for (const handler of window.__heard[event]) handler(value); };
+  Object.defineProperty(window, 'opener', { configurable: true, value: { hledgerPlugins: {
+    connect: () => ({ ...window.__link, on: (event, handler) => window.__heard[event].push(handler) }),
+  } } });
 `;
 
 /** The editor's window, for a file that may or may not have somewhere to be saved. */
@@ -202,7 +202,6 @@ function editorFor(writable, theme, { library = true } = {}) {
     contents: '2024-01-01 * opening\n    assets:bank  $100\n    equity\n',
     writable,
     colors: theme === 'dark' ? DARK : COLORS,
-    token: 'check',
     module: '/plugins/edit-window.js',
     scripts: library ? ['/plugins/vendor/ace/ace.js'] : [],
   });
@@ -278,20 +277,20 @@ const RECONCILE_DATA_MANY = withText(readReconcile(syntheticPrint(SYNTHETIC_COUN
 /**
  * The page the reconcile checks drive: the plugin itself, run in the page over the journal in
  * `space` — the files on disk, the engine answering through this check's server — with the
- * window this check draws written over it once the bridge is up.
+ * window this check draws written over it once the plugin serves it.
  *
  * The host is the shared one every check builds (scripts/host.mjs), with this check's world
  * behind it: the files on disk in `space`, and this server standing in for the engine, so a
  * check can still make the host refuse a write or stop answering mid-one, the way `realHost`
- * does in check-reconcile-write.mjs. What the window asks for is recorded on the bridge
- * itself, at the seam, so the check can read back the requests the window really made without
+ * does in check-reconcile-write.mjs. What the window asks for is recorded on what it is
+ * served, at the seam, so the check can read back the requests the window really made without
  * going through the DOM for them.
  */
 function reconcileRunner({ space, args, writable, colors, drawn }) {
   const post = `async (path, value) => (await fetch(path + '?space=${space}', { method: 'POST', body: JSON.stringify(value) })).json()`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>reconcile</title></head><body>
 <script type="module">
-import { makeHost } from '/host.mjs';
+import { makeHost, windows } from '/host.mjs';
 const post = ${post};
 window.__said = [];
 const disk = await (await fetch('/live/disk?space=${space}')).json();
@@ -333,12 +332,9 @@ const host = makeHost({
 });
 const { default: reconcile } = await import('/plugins/reconcile.js');
 await reconcile.run(${JSON.stringify(args)}, host);
-// The bridge the plugin published, kept as it is and recorded on: every request the window makes
-// lands here first, in the shape the window sent it.
-const registry = window.__reconcileBridges || {};
-window.__reconcileBridges = registry;
-const token = Object.keys(registry).find((key) => registry[key] && typeof registry[key].preview === 'function');
-const link = registry[token];
+// What the plugin serves, kept as it is and recorded on: every request the window makes lands
+// here first, in the shape the window sent it.
+const link = windows.at(-1).served;
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const record = (name, note) => { const ask = link[name]; link[name] = (...rest) => { note(rest[0]); return ask.apply(link, rest); }; };
 record('change', (request) => window.__changed.push(copy(request)));
@@ -348,7 +344,7 @@ record('find', (request) => { window.__found = copy(request); });
 record('setStyle', (style) => { window.__styleSet = style; });
 record('setLines', (on) => { window.__linesSet = on; });
 record('source', (path) => { window.__sourced = path; });
-registry.check = link;
+window.__link = link;
 // The window's own markup, as text: a closing script tag in it would end this one early, so
 // the slash is escaped the way a page writing a page has to.
 document.open(); document.write(${JSON.stringify(drawn).replace(/<\//g, '<\\/')}); document.close();
@@ -426,7 +422,7 @@ function serve() {
         data: url.searchParams.get('many') ? RECONCILE_DATA_MANY
           : url.searchParams.get('generic') ? RECONCILE_DATA_GENERIC
             : url.searchParams.get('marked') ? RECONCILE_DATA_MARKED : RECONCILE_DATA,
-        colors: theme === 'dark' ? DARK : COLORS, token: 'check',
+        colors: theme === 'dark' ? DARK : COLORS,
         files: [{ path: url.searchParams.get('file') || 'fixture.journal', writable }],
         statementDate: '2026-09-30', statementBalance: url.searchParams.get('balance') || '', fingerprint: 'before',
         lines: url.searchParams.get('lines') === 'on',
@@ -1467,6 +1463,51 @@ async function relatedCharts(tab) {
 }
 
 /**
+ * A chart whose journal changed is read again as it stands: what was hidden stays hidden.
+ *
+ * Needs: a tab — it shows its own line window.
+ * Leaves: that window, in the other theme — page state only, replaced by the next navigation.
+ */
+async function whenTheJournalChanges(tab) {
+  await tab.show('line');
+  const lines = () => tab.eval("document.querySelectorAll('#chart path.line').length");
+  const asked = () => tab.eval('window.__asked.length');
+  const before = await lines();
+  const hidden = await tab.eval("(() => { const item = document.querySelector('#legend li'); item.click(); return item.textContent; })()");
+  const left = await lines();
+  const args = await tab.eval("JSON.parse(document.getElementById('chart-data').textContent).args");
+  // The same report with every amount doubled, which no series drops out of.
+  await tab.eval(`(() => {
+    const { report, options, kind, title } = JSON.parse(document.getElementById('chart-data').textContent);
+    for (const series of report.series) for (const amount of series.amounts) amount.value *= 2;
+    window.__answer = { report, options, kind, title };
+    window.__table = document.getElementById('table').textContent;
+    window.__tell('files');
+  })()`);
+  await tab.until("document.getElementById('table').textContent !== window.__table");
+  check('a chart is read again when the files change, by the line that asked for it', (await tab.eval('window.__asked.at(-1)')) === args, args);
+  check(`and ${hidden} stays hidden`, left === before - 1 && (await lines()) === left, `${before}, ${left}, ${await lines()}`);
+
+  const drawn = await tab.eval("(window.__mark = document.querySelector('#chart path.line'), 1)");
+  const count = await asked();
+  await tab.eval("window.__tell('files')");
+  await tab.until(`window.__asked.length > ${count}`);
+  await sleep(100);
+  check('one that came back the same is not drawn again', drawn && (await tab.eval('window.__mark.isConnected')), '');
+
+  await tab.eval("(() => { window.__was = window.__link.requery; window.__link.requery = async () => { throw new Error('hledger: line 3 makes no sense'); }; window.__tell('files'); })()");
+  await tab.until("!document.getElementById('warn').hidden");
+  check('a journal hledger cannot read leaves the picture and says it is behind',
+    /^Not up to date: hledger: line 3 makes no sense/.test(await tab.warning()) && (await lines()) === left, await tab.warning());
+  await tab.eval("(() => { window.__link.requery = window.__was; window.__tell('files'); })()");
+  await tab.until("document.getElementById('warn').hidden");
+  check('until it can be read again', (await lines()) === left, '');
+
+  await tab.eval(`window.__tell('theme', ${JSON.stringify(DARK)})`);
+  check('a new theme recolours the window as it stands', (await tab.eval('getComputedStyle(document.body).backgroundColor')) === 'rgb(0, 0, 0)' && (await lines()) === left, '');
+}
+
+/**
  * A window without its library, its app or hledger says so instead of doing nothing.
  *
  * Needs: a tab — it shows each window itself.
@@ -1485,7 +1526,7 @@ async function whenThingsGoWrong(tab) {
   check('a window whose app has gone says so rather than doing nothing', /lost touch/.test(await tab.warning()), await tab.warning());
 
   await tab.show('bar');
-  await tab.eval("window.opener.__chartBridges.check.requery = async () => { throw new Error('hledger: no such account'); }");
+  await tab.eval("window.__link.requery = async () => { throw new Error('hledger: no such account'); }");
   await tab.eval("document.querySelector('#chart rect[role=button]').dispatchEvent(new MouseEvent('click', { bubbles: true }))");
   await tab.until("/no such account/.test(document.getElementById('warn').textContent)");
   check('and a failed drill-down shows hledger\'s answer', /no such account/.test(await tab.warning()), await tab.warning());
@@ -1796,7 +1837,7 @@ async function reconciling(tab) {
   await done();
   check('a bridge that does not answer is said',
     /^The app did not answer: the app went away/.test(await text('status')), await text('status'));
-  await tab.eval("(() => { window.__throw = ''; delete window.opener.__reconcileBridges.check.change; })()");
+  await tab.eval("(() => { window.__throw = ''; delete window.__link.change; })()");
   await tickRow(2);
   check('and a window whose app has gone says to run reconcile again',
     /lost touch with the app\. Run reconcile again\./.test(await text('status')), await text('status'));
@@ -2890,7 +2931,7 @@ async function reconcileRunning(tab) {
   // showing nothing. Only the bridge can fail this way, so only the bridge is stood in for, and
   // the window is one the file has never been shown in, so this is the first read of it.
   await showReconcile(tab, { lines: true });
-  await tab.eval("window.opener.__reconcileBridges.check.source = () => null");
+  await tab.eval("window.__link.source = () => null");
   await expect(3, '5,600,000');
   await tab.eval("document.querySelector('#hints button[data-find]').click()");
   await tab.until("document.querySelectorAll('#found li').length > 0");
@@ -3012,6 +3053,7 @@ try {
     await moneyCharts(tab);
     await playing(tab);
     await whenThingsGoWrong(tab);
+    await whenTheJournalChanges(tab);
     await theEditor(tab);
   }
   if (!ONLY || ONLY === 'reconcile' || ONLY === 'live') await liveChecks(tab, check);

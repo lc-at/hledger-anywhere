@@ -222,6 +222,8 @@ struct App {
     /// True while the engine is running: it cannot be interrupted, and it cannot
     /// run twice at once.
     busy: Cell<bool>,
+    /// The revision of the files plugins were last told about.
+    told: Cell<u64>,
     /// The plugins installed this visit, and the words they answer to.
     registry: RefCell<Registry>,
     /// The API handed to each plugin, kept because a plugin may hold on to it.
@@ -279,6 +281,7 @@ impl App {
             // Until the greeting is written, which `boot` does once the cache has answered.
             busy: Cell::new(true),
             registry: RefCell::new(Registry::default()),
+            told: Cell::new(0),
             hosts: RefCell::new(BTreeMap::new()),
             engine_ready: Cell::new(false),
             plugins_loading: Cell::new(true),
@@ -941,6 +944,7 @@ impl App {
             Effect::PluginsAdd(url) => self.add_repository(url),
             Effect::PluginsRemove(url) => self.forget_repository(url),
             Effect::PluginsReload => self.reload_plugins(),
+            Effect::PluginsUpdate(url) => self.update_plugins(url),
             Effect::ScreenReader(on) => self.set_screen_reader(on),
             Effect::FontSize(size) => self.set_font_size(size),
             Effect::Search(term) => self.search(&term),
@@ -1158,6 +1162,11 @@ impl App {
     /// in the environment before every run. Called at startup, after an upload,
     /// and on every resize.
     fn configure(self: &Rc<App>) {
+        // Every change of the files ends here, and so does a change of size, which is not one.
+        let revision = self.loaded.borrow().revision();
+        if self.told.replace(revision) != revision {
+            plugins::loader::emit("files");
+        }
         let ledger_file = self.loaded.borrow().main().map(hledger::mounted_path);
         let (columns, lines) = self.screen.size();
         let engine = crate::hledger_info::engine_url();
@@ -1174,8 +1183,11 @@ impl App {
         });
     }
 
-    /// Stop the running command by throwing the engine's worker away.
+    /// Stop the running command: the engine by throwing its worker away, and a plugin by no
+    /// longer waiting for it. The plugin first, so it is not heard on what the engine's end
+    /// did to it.
     fn cancel(&self) {
+        plugins::loader::stop();
         spawn_local(async {
             let _ = hledger::cancel().await;
         });
@@ -1701,8 +1713,9 @@ impl App {
         let app = Rc::clone(self);
         spawn_local(async move {
             app.title("loading plugins");
+            plugins::loader::prune().await;
             for (url, bundled) in wanted {
-                if let Err(error) = app.install_repository(&url).await {
+                if let Err(error) = app.install_repository(&url, false).await {
                     app.announce(&format!(
                         "{}{}: {error}",
                         if bundled { terminal::dim("bundled: ") } else { String::new() },
@@ -1728,9 +1741,36 @@ impl App {
     }
 
 
-    async fn install_repository(self: &Rc<App>, url: &str) -> Result<plugins::Installed, String> {
-        let text = plugins::loader::fetch(url).await?;
-        self.registry.borrow_mut().install(&text, url)
+    /// Install a repository: from the copy taken when it was added, or, when there is none or
+    /// `newest` is asked for, as it is now, which becomes the copy. Answers with the files that
+    /// are new.
+    ///
+    /// A repository somebody else serves can change under its visitors, and a plugin reads
+    /// their journal. So what runs is what was there when they said yes. The app's own is
+    /// part of the app, and changes with it.
+    async fn install_repository(
+        self: &Rc<App>,
+        url: &str,
+        newest: bool,
+    ) -> Result<(plugins::Installed, Vec<String>), String> {
+        if BUNDLED_REPOSITORIES.contains(&url) {
+            let text = plugins::loader::fetch(url).await?;
+            let installed = self.registry.borrow_mut().install(&text, url)?;
+            return Ok((installed, Vec::new()));
+        }
+        if !newest && let Some(text) = plugins::loader::kept(url).await? {
+            let installed = self.registry.borrow_mut().install(&text, url)?;
+            return Ok((installed, Vec::new()));
+        }
+        let look = plugins::loader::look(url).await?;
+        // Read before it is kept, so a manifest that cannot be used never replaces one that can.
+        plugins::Registry::default().install(&look.text, url)?;
+        plugins::loader::keep(url).await?;
+        let installed = self.registry.borrow_mut().install(&look.text, url)?;
+        if !newest {
+            self.announce(&terminal::plugin_copied(url));
+        }
+        Ok((installed, look.changed))
     }
 
     /// `plugins`: what is installed, and where it came from.
@@ -1784,17 +1824,17 @@ impl App {
         // installed without ever being in them.
         if self.registry.borrow().repositories().contains(&url.as_str()) {
             return self.announce(&format!(
-                "{} is already installed. {} reads it again.",
+                "{} is already installed. {} takes what is new in it.",
                 terminal::bold(&url),
-                terminal::bold("plugins reload")
+                terminal::bold(&format!("plugins update {url}"))
             ));
         }
         self.busy.set(true);
         self.title(&format!("reading {url}"));
         let app = Rc::clone(self);
         spawn_local(async move {
-            match app.install_repository(&url).await {
-                Ok(installed) => {
+            match app.install_repository(&url, true).await {
+                Ok((installed, _)) => {
                     update_settings(|settings| {
                         if !settings.has_repository(&url) {
                             settings.repositories.push(url.clone());
@@ -1824,6 +1864,8 @@ impl App {
         update_settings(|settings| {
             settings.repositories.retain(|known| known != &url);
         });
+        let copy = url.clone();
+        spawn_local(async move { plugins::loader::forget(&copy).await });
         self.say(&terminal::plugin_removed(&url, known.then_some(removed)));
         // A bundled repository comes back, and saying so beats leaving the user to
         // discover it on the next visit.
@@ -1833,30 +1875,59 @@ impl App {
         self.prompt();
     }
 
-    /// `plugins reload`: read every remembered repository again.
+    /// `plugins reload`: take every added repository as it is now.
     fn reload_plugins(self: &Rc<App>) {
-        let repositories = settings(|settings| settings.repositories.clone());
-        {
-            let mut registry = self.registry.borrow_mut();
+        self.take_new(settings(|settings| settings.repositories.clone()));
+    }
+
+    fn take_new(self: &Rc<App>, repositories: Vec<String>) {
+        self.busy.set(true);
+        self.title("reading plugins");
+        let app = Rc::clone(self);
+        spawn_local(async move {
             for url in &repositories {
-                registry.remove_repository(url);
+                match app.install_repository(url, true).await {
+                    Ok((installed, changed)) => {
+                        app.say(&terminal::plugin_updated(url, &changed));
+                        for complaint in &installed.refused {
+                            app.announce(complaint);
+                        }
+                    }
+                    Err(error) => app.announce(&format!("{}: {error}", terminal::bold(url))),
+                }
             }
+            app.settle();
+        });
+    }
+
+    /// `plugins update`: say what has changed, and take it only for a repository that is named.
+    fn update_plugins(self: &Rc<App>, url: Option<String>) {
+        let repositories = settings(|settings| settings.repositories.clone());
+        if let Some(url) = url {
+            if !repositories.contains(&url) {
+                return self.announce(&if BUNDLED_REPOSITORIES.contains(&url.as_str()) {
+                    format!("{} is part of the app, and changes with it.", terminal::bold(&url))
+                } else {
+                    format!("{} has not been added.", terminal::bold(&url))
+                });
+            }
+            return self.take_new(vec![url]);
+        }
+        if repositories.is_empty() {
+            return self.announce(
+                "No repository has been added. The bundled one is part of the app, and changes with it.",
+            );
         }
         self.busy.set(true);
         self.title("reading plugins");
         let app = Rc::clone(self);
         spawn_local(async move {
-            // Our own record of imported modules is forgotten, so a plugin added
-            // since is imported when it runs. The browser keeps modules by URL for
-            // the life of the document, so code already imported does not change
-            // here: the loader says so when a plugin turns out to be one of those.
-            let _ = plugins::loader::reset().await;
             for url in &repositories {
-                if let Err(error) = app.install_repository(url).await {
-                    app.announce(&format!("{}: {error}", terminal::bold(url)));
+                match plugins::loader::look(url).await {
+                    Ok(look) => app.say(&terminal::plugin_changes(url, look.known, &look.changed)),
+                    Err(error) => app.announce(&format!("{}: {error}", terminal::bold(url))),
                 }
             }
-            app.title("");
             app.settle();
         });
     }
@@ -1995,7 +2066,7 @@ impl App {
         spawn_local(async move {
             app.title("installing repositories");
             for url in &repositories {
-                if let Err(error) = app.install_repository(url).await {
+                if let Err(error) = app.install_repository(url, false).await {
                     app.announce(&format!("{}: {error}", terminal::bold(url)));
                 }
             }
@@ -2096,6 +2167,7 @@ impl App {
         // The colour dims it; the faint attribute used to, and faint makes text lighter,
         // which is exactly wrong on a light theme.
         terminal::set_style(theme.accent.ansi(), theme.dim.ansi());
+        plugins::loader::emit("theme");
 
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;

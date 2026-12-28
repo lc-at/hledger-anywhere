@@ -141,6 +141,11 @@ jobs:
       - name: Check typing in a browser
         run: node scripts/check-typing.mjs
 
+      # Plugins in the app: the copy a repository runs from, Ctrl+C on a stuck one, and
+      # open windows following the journal and the theme.
+      - name: Check plugins in the app
+        run: node scripts/check-plugins.mjs
+
       # The first visit and the ones after it: one download of the engine, then no network.
       - name: Check visits without a network
         run: node scripts/check-visits.mjs

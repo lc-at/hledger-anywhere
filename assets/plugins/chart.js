@@ -9,6 +9,7 @@
  *     host.hledger(command)      run hledger (read-only) and resolve with its stdout
  *     host.say(text)             print a line, the way the app prints its own
  *     host.window(title)         open a window now, and fill it in later
+ *     host.on(event, handler)    hear when the files or the theme change, so the chart does too
  *     host.colors()              the colours of the theme in use, so the window matches
  *
  * The window is opened before anything is awaited, because a pop-up opened after an await is
@@ -25,11 +26,14 @@
  */
 
 import { page } from './chart-window.js';
-import { command, line, parse, related, title } from './chart-args.js';
-import { counted, format, inOneCommodity, leftOut, periodTotal, shape, split, trimmed } from './chart-data.js';
-import { beside, bridge, colorsOf, shell } from './window-kit.js';
+import { command, earlier, line, parse, related, title } from './chart-args.js';
+import { accountTypes, counted, format, inOneCommodity, leftOut, periodTotal, shape, split, trimmed, typed, withBefore } from './chart-data.js';
+import { beside, colorsOf, follow, shell } from './window-kit.js';
 import { byDay, flows, headlineFor, isCustom, readRegister, readTree, readTreeSeries, waterfall } from './chart-d3.js';
 import { SHAPED, readBudget, viewMore } from './chart-more.js';
+
+/** The types whose picture is money in and out, and so need to know which account is which. */
+const SIDED = ['sankey', 'cashflow', 'waterfall', 'calendar', 'swarm', 'histogram'];
 
 export default {
   async run(args, host) {
@@ -58,11 +62,10 @@ export default {
     }
     view.write(shell(colors, query.title, 'Reading hledger…'));
 
+    const { types, forget } = typesOf(host);
     let report;
     try {
-      // -O csv is the only hledger output that keeps periods, accounts and amounts apart
-      // without parsing a table whose columns move.
-      report = parseReport(query.kind, await host.hledger(query.command), query.options);
+      report = await ask(host, query, types);
     } catch (error) {
       const why = error && error.message ? error.message : String(error);
       view.write(shell(colors, query.title, why));
@@ -81,17 +84,21 @@ export default {
       return;
     }
 
-    const token = listen(host);
+    // A click on a mark, or on a related chart, needs hledger again and therefore this side. The
+    // window works out the line to ask for, with the same grammar.
+    view.serve({
+      async requery(line) {
+        const next = build(line);
+        if (next.refusal) throw new Error(next.refusal);
+        const found = await ask(host, next, types);
+        if (!found) throw new Error(`hledger had nothing to chart for ${next.title}`);
+        return answerOf(next, found);
+      },
+    });
+    follow(host, view, { files: forget });
     view.write(page({
-      report,
+      ...answerOf(query, report),
       colors,
-      title: query.title,
-      command: query.command,
-      token,
-      kind: query.kind,
-      options: query.options,
-      args: query.args,
-      related: query.related,
       module: beside('chart-window.js'),
       // Every chart is drawn with D3, so the window loads one library and nothing else.
       scripts: [beside('vendor/d3/d3.min.js')],
@@ -117,6 +124,7 @@ export function build(args) {
     options: parsed.options,
     args: line(parsed),
     related: related(parsed),
+    parsed,
   };
 }
 
@@ -132,9 +140,10 @@ export function build(args) {
  * The header row is *found* rather than assumed to be first, because balancesheet,
  * incomestatement and cashflow put a title above it and section rows between, and a section
  * row has no amounts. The Total row is skipped: it is the sum of the rows, and adding it
- * would count everything twice. Returns null when there is nothing to draw.
+ * would count everything twice. Returns null when there is nothing to draw. `unit` is the
+ * commodity to read in, when another report has settled it.
  */
-export function read(text) {
+export function read(text, unit = null) {
   const rows = String(text == null ? '' : text).trim().split('\n').map(split);
   const start = rows.findIndex((cells) => (cells[0] || '').trim().toLowerCase() === 'account');
   if (start < 0) return null;
@@ -153,12 +162,12 @@ export function read(text) {
   }
   if (kept.length === 0) return null;
 
-  const { amounts, unit, others } = inOneCommodity(kept.flatMap((row) => row.cells));
+  const { amounts, unit: found, others } = inOneCommodity(kept.flatMap((row) => row.cells), unit);
   const series = kept.map((row, index) => ({
     label: row.label,
     amounts: amounts.slice(index * periods.length, (index + 1) * periods.length),
   }));
-  return { periods, series, unit, others };
+  return { periods, series, unit: found, others };
 }
 
 /**
@@ -168,57 +177,65 @@ export function read(text) {
  * and the window shapes it by the chart options. The treemap reads the tree, the calendar and
  * the waterfall the register, and the Sankey reduces a balance report to flows; aggregating
  * here means the window, the headline and the table all receive the same finished data.
+ * `types` says what each account is, for the pictures of money in and out.
  */
-export function parseReport(kind, text, options = {}) {
+export function parseReport(kind, text, options = {}, types = null) {
   // Played period by period, a chart keeps every period: the tree with a column each for a
   // treemap or a sunburst, the balance report itself for the rest, which the window turns into
   // frames.
   const tree = kind === 'treemap' || kind === 'sunburst' || kind === 'pack';
-  if (options.animate) return tree ? readTreeSeries(text) : read(text);
+  if (options.animate) return tree ? readTreeSeries(text) : typed(read(text), types);
   if (tree) return readTree(text);
   if (kind === 'budget') return readBudget(text);
   if (kind === 'swarm' || kind === 'histogram') {
-    const register = readRegister(text);
+    const register = typed(readRegister(text), types);
     return register && register.postings.length ? register : null;
   }
   if (kind === 'calendar' || kind === 'waterfall') {
-    const register = readRegister(text);
+    const register = typed(readRegister(text), types);
     if (!register) return null;
     return kind === 'calendar' ? byDay(register) : waterfall(register);
   }
   if (kind === 'sankey') {
-    const report = read(text);
+    const report = typed(read(text), types);
     return report ? flows(report) : null;
   }
-  return read(text);
+  return typed(read(text), types);
 }
 
 /**
- * Let this window ask for another chart.
+ * What the window draws from, for a line that was understood: hledger's answer, with the sides
+ * its accounts are on when the picture is about money in and out, and with the period before it
+ * when that was asked for. Null when there is nothing to draw.
  *
- * A click on a mark, or on a related chart, needs hledger again and therefore the plugin on
- * this side of the window. The window works out the line to ask for, with the same grammar,
- * and the bridge runs it: the window is a page with no API of its own, so the bridge is a
- * function on the opener, kept by a token the page carries.
+ * `types` is kept by the caller, which knows when the journal has changed.
  */
-function listen(host) {
-  return bridge('__chartBridges', 'chart', {
-    async requery(args) {
-      const query = build(args);
-      if (query.refusal) throw new Error(query.refusal);
-      const report = parseReport(query.kind, await host.hledger(query.command), query.options);
-      if (!report) throw new Error(`hledger had nothing to chart for ${query.title}`);
-      return {
-        report,
-        command: query.command,
-        options: query.options,
-        kind: query.kind,
-        title: query.title,
-        args: query.args,
-        related: query.related,
-      };
-    },
-  });
+async function ask(host, query, types) {
+  let report = parseReport(query.kind, await host.hledger(query.command), query.options, SIDED.includes(query.kind) ? await types() : null);
+  const { total, compare } = query.options;
+  if (report && (total || compare) && report.periods.length < 2) {
+    throw new Error(`${compare ? '--compare' : '--total'} needs more than one period: give a longer period, or a shorter interval such as -M.`);
+  }
+  if (report && compare) {
+    const then = earlier(query.parsed, report.periods);
+    if (then.error) throw new Error(then.error);
+    report = withBefore(report, read(await host.hledger(then.command), report.unit), then);
+  }
+  return report;
+}
+
+/** The accounts' types, asked for once and again after `forget`. */
+function typesOf(host) {
+  let known = null;
+  return {
+    types: () => (known = known || host.hledger('accounts --types').then(accountTypes)),
+    forget: () => { known = null; },
+  };
+}
+
+/** What a window needs to draw a chart, from a line and its report. */
+function answerOf(query, report) {
+  return { report, command: query.command, options: query.options, kind: query.kind, title: query.title, args: query.args, related: query.related };
 }
 
 /** One line for the terminal, so the window is not the only place the answer lives. */

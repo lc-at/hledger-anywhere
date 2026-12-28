@@ -2,8 +2,8 @@
  * The reconcile window: the statement, the account's postings, and the difference.
  *
  * Shared by both sides of the plugin. The plugin imports `page` to write the window; the window
- * imports `mount` to draw it. It reads and writes nothing itself: every change goes back through
- * the bridge to the plugin, which is the side that can reach the files.
+ * imports `mount` to draw it. It reads and writes nothing itself: every change goes back to the
+ * plugin, which is the side that can reach the files.
  *
  * Each posting shows the account's balance after it, the way a statement prints one beside each
  * line, and takes the statement's figure for it: the difference shows there, and the first line
@@ -23,16 +23,13 @@
  * Ctrl+Enter keeps an edit, Escape clears the search or closes an editor.
  */
 
-import { carry, checkpoints, hints, journalAmount, markConflicts, moveRefusal, neighbour, ordered, parseInput, placement, readTransaction, readable, snapshot, summarize, template, visibleRows } from './reconcile-data.js';
-import { escape, isLight, mix } from './window-kit.js';
+import { carry, checkpoints, hints, journalAmount, markConflicts, moveRefusal, neighbour, ordered, parseInput, placement, readTransaction, readable, rescale, snapshot, summarize, template, visibleRows } from './reconcile-data.js';
+import { connection, escape, isLight, mix } from './window-kit.js';
 import { defineTheme as aceTheme } from './edit-window.js';
 
 
-/** The whole document, with the data in a JSON block and the page to be mounted. */
-export function page({ data, colors, token, files, accounts = [], statementDate, statementBalance, fingerprint, module, style = 'posting', lines = false, ace = null }) {
-  const payload = JSON.stringify({ data, colors, token, files, accounts, statementDate, statementBalance, fingerprint, style, lines, ace }).replace(/</g, '\\u003c');
-  const writable = files.some((file) => file.writable);
-  const locked = files.filter((file) => !file.writable).map((file) => file.path).join(', ');
+/** The page's CSS, apart from the page so a window can take a new theme without a new page. */
+function styles(colors) {
   const soft = mix(colors.background, colors.dim, 14);
   const softer = mix(colors.background, colors.dim, 7);
   // What a cleared line is tinted with. At the same strength as the other tints it measured
@@ -40,10 +37,7 @@ export function page({ data, colors, token, files, accounts = [], statementDate,
   // for: two hundred cleared rows read as an unmarked list. At this strength it is 1.50 and
   // 1.48, clearly a different row, while text on it still measures 12 to 1.
   const cleared = mix(colors.background, colors.dim, 32);
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>hledger: reconcile ${escape(data.account)}</title>
-<style>
-  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
+  return `  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
   body { margin:0; background:${colors.background}; color:${colors.foreground}; font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif; }
   main { max-width:1180px; margin:0 auto; padding:20px 24px 40px; }
   h1 { font-size:18px; font-weight:600; margin:0; }
@@ -231,8 +225,20 @@ export function page({ data, colors, token, files, accounts = [], statementDate,
   .fe-target { position:absolute; background:${mix(colors.background, colors.accent, 20)}; }
   .ace_marker-layer .ace_selected-word { border:1px solid ${colors.accent}88; }
   .preview .conflicts p { border-left:2px solid ${colors.accent}; padding-left:8px; margin:2px 0; font-size:13px; }
-</style></head>
+`;
+}
+
+/** The whole document, with the data in a JSON block and the page to be mounted. */
+export function page({ data, colors, files, accounts = [], statementDate, statementBalance, fingerprint, module, style = 'posting', lines = false, ace = null }) {
+  const payload = JSON.stringify({ data, colors, files, accounts, statementDate, statementBalance, fingerprint, style, lines, ace }).replace(/</g, '\\u003c');
+  const writable = files.some((file) => file.writable);
+  const locked = files.filter((file) => !file.writable).map((file) => file.path).join(', ');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>hledger: reconcile ${escape(data.account)}</title>
+<style id="look">
+${styles(colors)}</style></head>
 <body><main>
+  <button class="edit" id="accounts-link" title="which accounts need reconciling">← all accounts</button>
   <h1>reconcile ${escape(data.account)}</h1>
   <p class="sub" id="sub"></p>
   ${writable ? '' : `<p class="banner" id="readonly">Read-only: ${escape(locked)} did not come from an opened folder, so nothing here can be saved. Run <b>open</b> in the terminal to edit it.</p>`}
@@ -411,10 +417,6 @@ export function mount(root = document) {
     ? (row.amount == null ? '?' : bare(row.amount))
     : (row.stated ? readable(row.stated.minor, row.stated.style) : '?'));
 
-  const bridge = () => {
-    const bridges = window.opener && window.opener.__reconcileBridges;
-    return bridges && bridges[state.token];
-  };
   const statement = () => ({ date: $('date').value || null, balance: parseInput($('balance').value, style()) });
   const rows = () => ordered(state.data, { edits, inserts, moved });
   const sums = () => summarize({ data: state.data, ticked, statementDate: statement().date, statementBalance: statement().balance, edits, inserts, moved });
@@ -633,10 +635,10 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
   // ---------------------------------------------------------------- the whole file, beside
 
   const sources = new Map();
-  /** A file's text, as the app has it now. Read through the bridge, once per version of the data. */
+  /** A file's text, as the app has it now. Read through the plugin, once per version of the data. */
   function sourceOf(path) {
     if (!sources.has(path)) {
-      const link = bridge();
+      const link = connection();
       let text = null;
       try { text = link && typeof link.source === 'function' ? link.source(path) : null; } catch { text = null; }
       sources.set(path, text == null ? null : String(text).split('\n'));
@@ -759,7 +761,8 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     // Rows that are new to the window (another program added them, or they came from another
     // account) are not hidden as "already cleared": they were not cleared when it opened.
     clearedAtOpen = new Set([...clearedAtOpen].map(follow).filter(Boolean));
-    expected = keyed(expected);
+    // An amount with more decimal places than any before it changes the unit all are counted in.
+    expected = Object.fromEntries(Object.entries(keyed(expected)).map(([id, value]) => [id, rescale(value, state.data.style.precision, data.style.precision)]));
     for (const id of Object.keys(drafts)) {
       if (id.startsWith('new:')) continue;
       const next = follow(id);
@@ -825,7 +828,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
 
   async function run() {
     if (busy || !queue.length) return;
-    const link = bridge();
+    const link = connection();
     if (!link || typeof link.change !== 'function') {
       queue.length = 0;
       say('This window has lost touch with the app. Run reconcile again.', true);
@@ -843,7 +846,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
     drawSums();
     const change = entry.change;
     const ids = [change.id, change.after, ...(change.changes || []).map((item) => item.id)].filter(Boolean);
-    const request = { ...change, style: markStyle, targets: { ...(change.targets || {}), ...targetsOf(ids) } };
+    const request = { precision: state.data.style.precision, ...change, style: markStyle, targets: { ...(change.targets || {}), ...targetsOf(ids) } };
     const progress = (stage) => {
       say(stageWords[stage] || stageWords.writing, false, { busy: true });
       if (entry.progress) entry.progress(stage);
@@ -1021,11 +1024,11 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
 
   /** Ask the plugin what Finish would write, and show it, with a button to write it. */
   async function preview() {
-    const link = bridge();
+    const link = connection();
     if (!link) { say('This window has lost touch with the app. Run reconcile again.', true); return; }
     const { date, balance } = statement();
     const request = writable
-      ? { kind: 'finish', finish: { date, balance }, expected: lineByLine ? expected : {}, style: markStyle, targets: targetsOf(Object.keys(expected)) }
+      ? { kind: 'finish', precision: style().precision, finish: { date, balance }, expected: lineByLine ? expected : {}, style: markStyle, targets: targetsOf(Object.keys(expected)) }
       : { ticked: [...ticked], finish: { date, balance }, edits, inserts, expected: lineByLine ? expected : {}, moved, style: markStyle, fingerprint: state.fingerprint };
     if (writable) say('Reading the file again…', false, { busy: true });
     const result = await link.preview(request);
@@ -1090,7 +1093,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
    * says what is happening, writing and then checking, until the answer is back.
    */
   function write() {
-    const link = bridge();
+    const link = connection();
     const button = $('apply');
     if (!link || !pending || !button || button.disabled) return;
     button.disabled = true;
@@ -1187,7 +1190,7 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
 
   /** A file's text as the app has it now, read fresh. */
   function fileText(path) {
-    const link = bridge();
+    const link = connection();
     try {
       const text = link && typeof link.source === 'function' ? link.source(path) : null;
       return text == null ? null : String(text);
@@ -1474,13 +1477,13 @@ ${row.inserted && inserts.some((entry) => entry.id === row.id) ? `<button data-d
   }
 
   async function search() {
-    const link = bridge();
+    const link = connection();
     if (!link || typeof link.find !== 'function') { say('This window has lost touch with the app. Run reconcile again.', true); return; }
     const amount = parseInput($('find-amount').value, style());
     $('find-said').textContent = 'Looking…';
     $('found').innerHTML = '';
     $('find-file').hidden = true;
-    const answer = await link.find({ amount, date: $('find-date').value || null, words: $('find-words').value });
+    const answer = await link.find({ precision: style().precision, amount, date: $('find-date').value || null, words: $('find-words').value });
     found = answer.candidates || [];
     chosen = -1;
     $('find-said').textContent = answer.error
@@ -1543,7 +1546,7 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
     // window.__reconcileHold stops the looking, so a check can make an outside edit and act
     // before the window has seen it, which a person can do too.
     if (!writable || busy || queue.length || window.__reconcileHold) return;
-    const link = bridge();
+    const link = connection();
     if (!link || typeof link.poll !== 'function') return;
     busy = true;
     let answer;
@@ -1558,11 +1561,29 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
     }
     run();
   }
+  const app = connection();
+  if (app) {
+    app.on('files', poll);
+    app.on('theme', (colors) => {
+      state.colors = colors;
+      $('look').textContent = styles(colors);
+      if (fileEditor && fileEditor.ace) fileEditor.ace.setTheme(aceTheme(window.ace, colors));
+    });
+  }
   if (writable) {
     setInterval(() => { if (root.visibilityState !== 'hidden') poll(); }, 2000);
     window.addEventListener('focus', () => poll());
     root.addEventListener('visibilitychange', () => { if (root.visibilityState === 'visible') poll(); });
   }
+
+  $('accounts-link').addEventListener('click', () => {
+    const link = connection();
+    if (!link || typeof link.overview !== 'function') { say('This window has lost touch with the app. Run reconcile again.', true); return; }
+    // A read-only window's ticks are nowhere else; one that writes has written them.
+    const unwritten = Object.keys(drafts).length || (fileEditor && fileEditor.dirty) || (!writable && (touched.size || inserts.length));
+    if (unwritten && !window.confirm('What you changed here has not been written to a file, and leaving this account drops it. Leave?')) return;
+    link.overview();
+  });
 
   // ---------------------------------------------------------------- events
 
@@ -1660,7 +1681,7 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
   });
   $('style').addEventListener('change', () => {
     markStyle = $('style').value === 'transaction' ? 'transaction' : 'posting';
-    const link = bridge();
+    const link = connection();
     if (link && typeof link.setStyle === 'function') link.setStyle(markStyle);
     hidePreview();
     drawSub();
@@ -1672,7 +1693,7 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
   $('lines').addEventListener('change', () => {
     lineByLine = $('lines').checked;
     $('table').classList.toggle('lines', lineByLine);
-    const link = bridge();
+    const link = connection();
     if (link && typeof link.setLines === 'function') link.setLines(lineByLine);
     hidePreview();
     drawSums();

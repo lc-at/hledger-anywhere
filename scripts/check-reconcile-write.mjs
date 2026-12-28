@@ -5,7 +5,7 @@
 //
 // Everything else about reconcile is tested against fixture text and a stub host: this is the
 // one that writes bytes. Each case copies a journal into a temporary directory, runs the
-// plugin through its own bridge, applies a change, and then requires of the result:
+// plugin through what it serves its window, applies a change, and then requires of the result:
 //
 //   * the engine parses the file and every balance assertion in it holds;
 //   * replaying what the preview reported onto the original reproduces the written file
@@ -26,7 +26,7 @@ import { promisify } from 'node:util';
 
 import reconcile from '../assets/plugins/reconcile.js';
 import { moveAccount, neighbour, ordered, parsePosting, readPrint, snapshot, summarize, textOf } from '../assets/plugins/reconcile-data.js';
-import { makeHost } from './host.mjs';
+import { makeHost, windows } from './host.mjs';
 import { GENERIC_JOURNAL, GENERIC_PRINT, RECONCILE_JOURNAL, RECONCILE_PRINT } from './reconcile-fixtures.mjs';
 
 const run = promisify(execFile);
@@ -130,30 +130,31 @@ function realHost({ dir, file, files: many = null, writable = true }) {
         writeFileSync(join(shadow, name), memory[name]);
       }
       host.runs += 1;
+      host.asked.push(command);
       return engine(join(shadow, names[0]), command);
     },
   });
   host.failNextCheck = false;
   host.armed = false;
   host.runs = 0;
+  host.asked = [];
   host.refreshes = 0;
   return { host, log, path: join(dir, names[0]) };
 }
 
-/** Open the window on one journal and hand back the plugin's own bridge. */
+/** Open the window on one journal and hand back what the plugin serves it. */
 async function openBridge(host, args) {
-  const before = Object.keys(globalThis.__reconcileBridges || {}).length;
+  const before = windows.length;
   // The app strips the command's own name before calling a plugin, so args is everything
   // after `reconcile`.
   await reconcile.run(args, host);
-  const keys = Object.keys(globalThis.__reconcileBridges || {});
-  if (keys.length <= before) throw new Error('the plugin published no bridge');
+  if (windows.length <= before) throw new Error('the plugin opened no window');
   // The window takes the fingerprint out of the page it is given and sends it back with every
   // request, which is how a journal that changed under the window is noticed. Reading it out of
   // the same page keeps this honest: the harness cannot invent a value the real window would not.
   const match = /"fingerprint":"([^"]*)"/.exec(host.page || '');
   if (!match) throw new Error('the page the plugin wrote carries no fingerprint');
-  return { bridge: globalThis.__reconcileBridges[keys[keys.length - 1]], fingerprint: match[1] };
+  return { bridge: windows.at(-1).served, fingerprint: match[1] };
 }
 
 /**
@@ -960,12 +961,12 @@ const BUSY_DAY = [
 ].join('\n');
 
 /** Open a window on a journal written into a fresh directory, for the cases below. */
-async function busyWindow(name, journal = BUSY_DAY) {
+async function busyWindow(name, journal = BUSY_DAY, args = 'assets:bank --statement 2026-01-31') {
   const root = await mkdtemp(join(tmpdir(), `hla-write-${name}-`));
   const file = 'busy.journal';
   await writeFile(join(root, file), journal);
   const { host } = realHost({ dir: root, files: [file] });
-  const { bridge, fingerprint } = await openBridge(host, 'assets:bank --statement 2026-01-31');
+  const { bridge, fingerprint } = await openBridge(host, args);
   const data = JSON.parse(/<script type="application\/json" id="reconcile-data">([\s\S]*?)<\/script>/.exec(host.page)[1].replace(/\\u003c/g, '<')).data;
   return { root, file, path: join(root, file), host, bridge, fingerprint, data, async close() { await rm(root, { recursive: true, force: true }); } };
 }
@@ -1414,6 +1415,129 @@ const FIXTURES = {
   generic: { file: 'generic.journal', journal: GENERIC_JOURNAL, print: GENERIC_PRINT, account: 'assets:bank', args: 'assets:bank --statement 2026-01-31' },
 };
 
+/** Amounts with more decimal places than the currency is written with are counted as they are. */
+async function precisionCase() {
+  const ctx = await busyWindow('precision', `commodity 1,000.00 EUR
+
+2026-01-01 Opening
+    assets:bank      100.00 EUR
+    equity
+
+2026-01-05 Fuel
+    expenses:fuel     10.005 EUR
+    assets:bank
+
+2026-01-06 Fuel
+    expenses:fuel     10.005 EUR
+    assets:bank
+`);
+  try {
+    const window = windowOn(ctx);
+    check(window.data.style.precision === 3 && window.data.rows.map((row) => row.amount).join() === '100000,-10005,-10005', 'decimals: as many places are counted as any line has',
+      JSON.stringify([window.data.style, window.data.rows.map((row) => row.amount)]));
+    await window.send({ kind: 'tick', changes: window.data.rows.map((row) => ({ id: row.id, on: true })) });
+    const finish = { kind: 'finish', precision: 2, finish: { date: '2026-01-31', balance: 7999, file: ctx.file } };
+    const answer = await window.send(finish);
+    check(answer.ok && /= 79\.990 EUR/.test(await readFile(ctx.path, 'utf8')), 'decimals: the assertion is the exact balance, which hledger accepts, from a window that counted in fewer places',
+      JSON.stringify(answer.error || (await readFile(ctx.path, 'utf8')).slice(-80)));
+  } catch (error) {
+    check(false, 'decimals: the case ran', error.stack);
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** After the first read only what is dated since the assertion is read, and that is enough. */
+async function limitedCase() {
+  const ctx = await busyWindow('limited', `2025-01-01 Old
+    assets:bank       50 EUR
+    equity           -40 EUR
+    equity           -10 USD @@ 10 EUR
+
+2025-12-31 Proven
+    assets:bank        0 EUR = 50 EUR
+
+2026-01-05 Shop
+    expenses:food     10 EUR
+    assets:bank
+`);
+  try {
+    const window = windowOn(ctx);
+    const reads = () => ctx.host.asked.filter((command) => command.startsWith('print'));
+    await window.send({ kind: 'tick', changes: [{ id: window.row('Shop').id, on: true }] });
+    check(reads().length === 2 && !reads()[0].includes('date:') && reads()[1].includes('date:2025-12-31..'), 'later reads: only since the assertion', reads().join(' | '));
+    check(window.data.start.balance === 50 && window.data.rows.length === 1 && window.row('Shop').status === 'Cleared', 'later reads: the account is what it was', JSON.stringify(window.data.start));
+
+    // With that assertion gone, what is before it counts again.
+    const text = await readFile(ctx.path, 'utf8');
+    await writeFile(ctx.path, text.replace('0 EUR = 50 EUR', '0 EUR'));
+    const polled = await ctx.bridge.poll();
+    check(polled.changed && polled.data.start === null && polled.data.rows.length === 3 && !reads().at(-1).includes('date:'), 'later reads: everything is read when the assertion is gone', JSON.stringify(polled.error || polled.data.start));
+  } catch (error) {
+    check(false, 'later reads: the case ran', error.stack);
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** A change the app took in by itself, or made for another window, is one this window did not see. */
+async function throughTheAppCase() {
+  const ctx = await busyWindow('through-the-app');
+  try {
+    const text = await readFile(ctx.path, 'utf8');
+    await ctx.host.save(ctx.file, `${text}\n2026-01-20 Typed in the editor\n    expenses:food  1.00 IDR\n    assets:bank\n`);
+    const polled = await ctx.bridge.poll();
+    check(polled.changed && polled.data.rows.some((row) => row.description === 'Typed in the editor'), 'through the app: a file another window saved is read again', JSON.stringify(polled.error || polled.changed));
+    check((await ctx.bridge.poll()).changed === false, 'through the app: and once', '');
+    const runs = ctx.host.runs;
+    await writeFile(ctx.path, `${text}\nnot a journal\n`);
+    const broken = await ctx.bridge.poll();
+    const again = await ctx.bridge.poll();
+    check(/hledger cannot read it/.test(broken.error) && broken.error === again.error && ctx.host.runs === runs + 1, 'through the app: a file hledger cannot read is tried once until it changes', `${ctx.host.runs - runs} runs: ${again.error}`);
+    await writeFile(ctx.path, text);
+    check((await ctx.bridge.poll()).changed === true, 'through the app: and read again when it is mended', '');
+  } catch (error) {
+    check(false, 'through the app: the case ran', error.stack);
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** `reconcile` alone, and an account with subaccounts, whose own assertion does not prove the parent. */
+async function accountsCase() {
+  const root = await mkdtemp(join(tmpdir(), 'hla-write-accounts-'));
+  try {
+    await writeFile(join(root, 'a.journal'), `2026-01-01 Opening
+    assets:bank               100.00 EUR
+    assets:bank:savings        50.00 EUR
+    liabilities:card          -20.00 EUR
+    equity
+
+2026-01-05 * Savings proven
+    assets:bank:savings        0 EUR = 50.00 EUR
+
+2026-01-06 * Card proven
+    liabilities:card           0 EUR = -20.00 EUR
+`);
+    const { host, log } = realHost({ dir: root, files: ['a.journal'] });
+    await reconcile.run('', host);
+    const rows = [...host.page.matchAll(/data-account="([^"]+)".*?\n<td>([^<]*)<\/td>\n<td class="n">([^<]*)</g)].map((match) => match.slice(1).join(' '));
+    check(rows.join(' | ') === 'assets:bank never 2 | assets:bank:savings 2026-01-05 none | liabilities:card 2026-01-06 none', 'accounts: listed with what waits first', rows.join(' | '));
+    check(/^reconcile: 1 of 3 accounts have lines not cleared/.test(log.said[0]), 'accounts: and said in the terminal', log.said[0]);
+    const list = windows.at(-1);
+    await list.served.open('assets:bank');
+    const { data } = JSON.parse(/id="reconcile-data">([\s\S]*?)<\/script>/.exec(host.page)[1]);
+    check(data.start === null && data.rows.length === 2, 'accounts: one opened there counts its subaccounts, and theirs proves nothing for it', JSON.stringify([data.start, data.rows.map((row) => row.description)]));
+    check(windows.at(-1) === list && typeof list.served.change === 'function', 'accounts: in the same window', '');
+    await list.served.overview();
+    check(/data-account="liabilities:card"/.test(host.page) && log.said.length === 1, 'accounts: and back to the list', log.said.join(' | '));
+  } catch (error) {
+    check(false, 'accounts: the case ran', error.stack);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const journal = args.find((argument) => argument.startsWith('--journal='));
@@ -1440,6 +1564,10 @@ async function main() {
   if (!wanted.length || wanted.includes('immediaterollback')) await immediateRollbackCase();
   if (!wanted.length || wanted.includes('immediatefinish')) await immediateFinishCase();
   if (!wanted.length || wanted.includes('file')) await fileCase();
+  if (!wanted.length || wanted.includes('precision')) await precisionCase();
+  if (!wanted.length || wanted.includes('limited')) await limitedCase();
+  if (!wanted.length || wanted.includes('app')) await throughTheAppCase();
+  if (!wanted.length || wanted.includes('accounts')) await accountsCase();
   const fixtures = wanted.includes('generic') ? ['generic'] : ['demo'];
 
   for (const fixture of fixtures) {

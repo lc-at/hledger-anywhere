@@ -107,8 +107,8 @@ pub fn plugin_list(installed: &[(String, String)], repositories: &[(String, bool
             ));
         }
         text.push_str(&format!(
-            "\r\n{} reads them again; {} forgets one.\r\n",
-            bold("plugins reload"),
+            "\r\n{} says what has changed in them; {} forgets one.\r\n",
+            bold("plugins update"),
             bold("plugins remove <url>")
         ));
     }
@@ -143,6 +143,36 @@ pub fn plugin_installed(url: &str, registered: &[String], refused: &[String]) ->
     text
 }
 
+/// What `plugins update` says of one repository, before anything of it is taken.
+pub fn plugin_changes(url: &str, known: bool, changed: &[String]) -> String {
+    let take = format!("{} takes it.\r\n", bold(&format!("plugins update {url}")));
+    if !known {
+        return format!("{} has no copy here yet. {take}", bold(url));
+    }
+    if changed.is_empty() {
+        return format!("{} has not changed.\r\n", bold(url));
+    }
+    format!("{} has changed: {}. {take}", bold(url), changed.join(", "))
+}
+
+/// What `plugins update <url>` says once the new version is the one that runs.
+pub fn plugin_updated(url: &str, changed: &[String]) -> String {
+    if changed.is_empty() {
+        format!("{} is as it was.\r\n", bold(url))
+    } else {
+        format!("Took the new version of {}: {}.\r\n", bold(url), changed.join(", "))
+    }
+}
+
+/// What a repository says when a copy of it is taken without being asked for, which is once.
+pub fn plugin_copied(url: &str) -> String {
+    format!(
+        "Took a copy of {}, which it runs from now on. {} says when it has changed.",
+        bold(url),
+        bold("plugins update")
+    )
+}
+
 /// `plugins` is how many came from it, or `None` for a repository nobody added.
 pub fn plugin_removed(url: &str, plugins: Option<usize>) -> String {
     match plugins {
@@ -169,10 +199,11 @@ pub fn bundled_returns(url: &str) -> String {
 pub fn plugin_usage(word: &str) -> String {
     format!(
         "{} is not a plugins command. {} lists what is installed, {} reads a repository, \
-         and {} forgets one.\r\n",
+         {} says what has changed, and {} forgets one.\r\n",
         bold(word),
         bold("plugins"),
         bold("plugins add <url or path>"),
+        bold("plugins update"),
         bold("plugins remove <url>")
     )
 }

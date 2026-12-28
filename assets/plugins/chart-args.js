@@ -25,11 +25,11 @@
  */
 export const TYPES = {
   line: {
-    report: 'balance', split: true, options: ['log', 'percent', 'cumulative', 'top', 'sort', 'invert'],
+    report: 'balance', split: true, options: ['log', 'percent', 'cumulative', 'top', 'sort', 'invert', 'total', 'compare'],
     says: 'one line per account, over time',
   },
   bar: {
-    report: 'balance', split: false, options: ['log', 'percent', 'cumulative', 'top', 'sort', 'invert', 'animate'],
+    report: 'balance', split: false, options: ['log', 'percent', 'cumulative', 'top', 'sort', 'invert', 'animate', 'total', 'compare'],
     says: 'accounts ranked; with an interval, columns per period; animated, a bar race',
   },
   stacked: {
@@ -65,15 +65,15 @@ export const TYPES = {
     says: 'income up, spending down, and the net, period by period',
   },
   budget: {
-    report: 'balance --budget', split: false, options: ['top', 'sort'], account: 'expenses',
+    report: 'balance --budget', split: false, options: ['top', 'sort'], account: 'type:x', of: 'expenses',
     says: 'what was spent against the budget, account by account',
   },
   swarm: {
-    report: 'register', split: false, options: ['top'], account: 'expenses',
+    report: 'register', split: false, options: ['top'], account: 'type:x', of: 'expenses',
     says: 'every transaction as a dot in time, sized by its amount',
   },
   histogram: {
-    report: 'register', split: false, options: [], account: 'expenses',
+    report: 'register', split: false, options: [], account: 'type:x', of: 'expenses',
     says: 'how many transactions there were of each size',
   },
   heatmap: {
@@ -120,11 +120,16 @@ export const OPTIONS = {
   top: { takes: 'N', says: 'the N largest accounts, and the rest as other' },
   sort: { takes: 'name|value', says: 'order by name, or by size, which is the default' },
   invert: { takes: null, says: 'flip the sign, so income and liabilities read as positive' },
+  total: { takes: null, says: 'the sum of the accounts as a line of its own: net worth, for assets and liabilities' },
+  compare: { takes: null, says: 'the equally long period before, dashed behind this one' },
   animate: { takes: null, says: 'play the chart period by period: Space plays and pauses, the arrows step' },
 };
 
 /** hledger's interval flags: a chart over time adds -M only when none of these is there. */
 const INTERVAL_FLAGS = ['-D', '--daily', '-W', '--weekly', '-M', '--monthly', '-Q', '--quarterly', '-Y', '--yearly'];
+
+/** The flags that say which dates a report covers. */
+const PERIOD_FLAGS = ['-p', '--period', '-b', '--begin', '-e', '--end'];
 
 /** hledger's flags that take the next word as their value. */
 const VALUED_FLAGS = [
@@ -181,7 +186,7 @@ export function tokenize(text) {
  * quote or a backslash in it. `payee:^tiket\.com$` written bare would lose its backslash.
  */
 export function quote(word) {
-  return /[\s"'\\]/.test(word) ? `"${word.replace(/[\\"]/g, '\\$&')}"` : word;
+  return /^$|[\s"'\\]/.test(word) ? `"${word.replace(/[\\"]/g, '\\$&')}"` : word;
 }
 
 /** The type a word names, aliases included, or null. */
@@ -248,7 +253,71 @@ export function parse(args) {
       return { error: `--${name} on ${article(type)} ${type} needs periods to run over, so it goes with --animate: chart --animate --${name} ${type} ...` };
     }
   }
+  if (options.total && options.percent) return { error: 'the total of percentages is always 100%, so --total and --percent do not go together.' };
+  for (const name of ['total', 'compare']) {
+    if (options[name] && type === 'bar' && !options.animate && !hasInterval(query)) {
+      return { error: `--${name} on a bar needs a column per period, so give an interval: chart --${name} bar -M ${query.map(quote).join(' ')}`.trimEnd() };
+    }
+    if (options[name] && options.animate) return { error: `--${name} is for periods side by side, and --animate plays them one at a time.` };
+  }
+  if (options.compare && query.some((word) => /^(not:)?date2?:/.test(word))) {
+    return { error: '--compare moves the period back, so give it with -p, or -b and -e, rather than date:' };
+  }
   return { options, type, query };
+}
+
+/** Whether a query splits its report by itself: with an interval flag, or in words after -p. */
+function hasInterval(query) {
+  return query.some((word, at) => INTERVAL_FLAGS.includes(word)
+    || (/^(-p|--period)$/.test(query[at - 1] || '') || /^(-p|--period=)./.test(word)) && /\b(every|daily|weekly|biweekly|fortnightly|monthly|bimonthly|quarterly|yearly)\b/i.test(word));
+}
+
+const DAY = 86400000;
+const utc = (year, month, day) => new Date(Date.UTC(year, month, day));
+const written = (date) => date.toISOString().slice(0, 10);
+
+/**
+ * The first day of a period hledger names in a report's heading, the day after its last, and its
+ * interval, which a period cut short or begun mid-week does not say.
+ */
+function readPeriod(label) {
+  let found;
+  if ((found = /^(\d{4})$/.exec(label))) return { from: utc(+found[1], 0, 1), to: utc(+found[1] + 1, 0, 1), flag: '-Y' };
+  if ((found = /^(\d{4})Q([1-4])$/.exec(label))) return { from: utc(+found[1], 3 * found[2] - 3, 1), to: utc(+found[1], 3 * found[2], 1), flag: '-Q' };
+  if ((found = /^(\d{4})-(\d\d)$/.exec(label))) return { from: utc(+found[1], found[2] - 1, 1), to: utc(+found[1], +found[2], 1), flag: '-M' };
+  if ((found = /^(\d{4})-(\d\d)-(\d\d)$/.exec(label))) return { from: utc(+found[1], found[2] - 1, +found[3]), to: utc(+found[1], found[2] - 1, +found[3] + 1), flag: '-D' };
+  if ((found = /^(\d{4})-W(\d\d)$/.exec(label))) {
+    // The first week of a year is the one with 4 January in it, and weeks begin on Monday.
+    const fourth = utc(+found[1], 0, 4);
+    const from = new Date(+fourth + ((found[2] - 1) * 7 - ((fourth.getUTCDay() + 6) % 7)) * DAY);
+    return { from, to: new Date(+from + 7 * DAY), flag: '-W' };
+  }
+  if ((found = /^(\d{4}-\d\d-\d\d)\.\.(\d{4}-\d\d-\d\d)$/.exec(label))) return { from: new Date(found[1]), to: new Date(+new Date(found[2]) + DAY), flag: null };
+  return null;
+}
+
+/**
+ * The command for the equally long period before the one a report covers, from the periods in
+ * the report's own heading, since `-p` can say "last quarter". A stretch of whole months moves
+ * by months, so a year is compared with the year before it and February with January.
+ */
+export function earlier(parsed, periods) {
+  const first = readPeriod(periods[0]);
+  const last = readPeriod(periods[periods.length - 1]);
+  const flag = parsed.query.find((word) => /^(-[DWMQY]|--(daily|weekly|monthly|quarterly|yearly))$/.test(word))
+    || (periods.map(readPeriod).find((period) => period && period.flag) || {}).flag;
+  if (!first || !last || !flag) return { error: '--compare needs periods of a day, a week, a month, a quarter or a year each.' };
+  const whole = first.from.getUTCDate() === 1 && last.to.getUTCDate() === 1;
+  const months = (last.to.getUTCFullYear() - first.from.getUTCFullYear()) * 12 + last.to.getUTCMonth() - first.from.getUTCMonth();
+  const from = whole ? utc(first.from.getUTCFullYear(), first.from.getUTCMonth() - months, 1) : new Date(2 * first.from - last.to);
+  const query = [];
+  for (let at = 0; at < parsed.query.length; at += 1) {
+    const word = parsed.query[at];
+    if (PERIOD_FLAGS.includes(word)) at += 1;
+    else if (!INTERVAL_FLAGS.includes(word) && !/^(-[pbe].|--(period|begin|end)=)/.test(word)) query.push(word);
+  }
+  query.push('-b', written(from), '-e', written(first.from), flag);
+  return { command: command({ ...parsed, query }), from: written(from), to: written(new Date(+first.from - DAY)) };
 }
 
 /**
@@ -298,10 +367,10 @@ export function title({ type, query, options }) {
   const shaped = [
     options.log && 'log scale', options.percent && 'percent', options.cumulative && 'cumulative',
     options.top && `top ${options.top}`, options.sort === 'name' && 'by name', options.invert && 'inverted',
-    options.animate && 'animated',
+    options.total && 'with total', options.compare && 'compared', options.animate && 'animated',
   ].filter(Boolean);
   // A type that charts spending by default says so, rather than "all accounts".
-  const of = terms.length ? terms.join(' ') : TYPES[type].account || 'all accounts';
+  const of = terms.length ? terms.join(' ') : TYPES[type].of || 'all accounts';
   return `${type}: ${of}${flags.length ? `, ${flags.join(' ')}` : ''}${shaped.length ? ` (${shaped.join(', ')})` : ''}`;
 }
 
@@ -321,7 +390,7 @@ export function drill(parsed, account) {
   const { terms, flags: written } = partsOf(parsed.query);
   const flags = tokenize(written.join(' '));
   const kept = {};
-  for (const name of ['log', 'cumulative', 'invert']) if (parsed.options[name]) kept[name] = true;
+  for (const name of ['log', 'cumulative', 'invert', 'compare']) if (parsed.options[name]) kept[name] = true;
   const plain = flags.filter((flag) => !['--tree', '-l', '--flat'].includes(flag));
   // With --pivot, a mark is a payee, a description or a tag's value, not an account: the click
   // asks for that field exactly and keeps the accounts the query named, so a payee's bar in a
@@ -377,6 +446,11 @@ export function related(parsed) {
       const options = Object.fromEntries(Object.entries(parsed.options).filter(([name]) => TYPES[type].options.includes(name)));
       for (const [name, types] of Object.entries(NEEDS_ANIMATE)) {
         if (options[name] && !options.animate && types.includes(type)) delete options[name];
+      }
+      // A bar of one period has no column to put a total or an earlier period beside.
+      if (type === 'bar' && !hasInterval(parsed.query)) {
+        delete options.total;
+        delete options.compare;
       }
       // What a type asked for by default is asked for by name, so the next chart is of the same
       // numbers: a swarm of expenses suggests a bar chart of expenses, not of everything.

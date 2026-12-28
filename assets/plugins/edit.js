@@ -18,7 +18,7 @@
  */
 
 import { page } from './edit-window.js';
-import { beside, bridge, colorsOf, shell } from './window-kit.js';
+import { beside, colorsOf, follow, shell } from './window-kit.js';
 
 export default {
   async run(args, host) {
@@ -74,20 +74,20 @@ export default {
     // One at a time: a second Ctrl+S would find the first one's text and call it outside.
     let queue = Promise.resolve();
     // The window writes back through the plugin, which is the side that can reach the disk.
-    const token = bridge('__editBridges', 'edit', {
+    view.serve({
       save(text) {
         const next = queue.then(() => write(text));
         queue = next.catch(() => {});
         return next;
       },
     });
+    follow(host, view);
     view.write(
       page({
         path: chosen.path,
         contents,
         writable: !!chosen.writable,
         colors,
-        token,
         module: beside('edit-window.js'),
         scripts: [beside('vendor/ace/ace.js')],
       }),

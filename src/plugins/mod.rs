@@ -44,6 +44,9 @@ use std::collections::BTreeMap;
 
 use crate::terminal;
 
+/// The manifest format this app reads. A manifest without a number is the first one.
+const MANIFEST_VERSION: u32 = 1;
+
 /// Where a plugin is filed in the help when it does not say.
 const DEFAULT_GROUP: &str = "Plugins";
 
@@ -113,6 +116,8 @@ impl PluginInfo {
 /// A repository's manifest, as far as the app reads it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Manifest {
+    #[serde(default = "first_version")]
+    pub manifest: u32,
     #[serde(default)]
     pub name: String,
     /// Themes the repository offers itself, whatever its plugins do.
@@ -123,6 +128,10 @@ pub struct Manifest {
     pub themes: Vec<ThemeInfo>,
     #[serde(default)]
     pub plugins: Vec<PluginInfo>,
+}
+
+fn first_version() -> u32 {
+    1
 }
 
 /// What happened when a manifest was installed.
@@ -152,6 +161,13 @@ impl Registry {
     pub fn install(&mut self, manifest_json: &str, repository: &str) -> Result<Installed, String> {
         let manifest: Manifest = serde_json::from_str(manifest_json)
             .map_err(|error| format!("that is not a plugin manifest: {error}"))?;
+
+        if manifest.manifest != MANIFEST_VERSION {
+            return Err(format!(
+                "the manifest is version {}, and this app reads version {MANIFEST_VERSION}",
+                manifest.manifest
+            ));
+        }
 
         if manifest.plugins.is_empty() && manifest.themes.is_empty() {
             return Err(format!(
@@ -340,6 +356,18 @@ mod tests {
             .install(EXAMPLE, "https://example.invalid/plugins.json")
             .expect("a good manifest");
         registry
+    }
+
+    #[test]
+    fn a_manifest_of_a_later_version_is_refused_rather_than_misread() {
+        let mut registry = Registry::default();
+        let of = |version: &str| format!(r#"{{{version}"plugins": [{{"name": "a", "summary": "b"}}]}}"#);
+        let refused = registry.install(&of(r#""manifest": 2, "#), "./p.json").expect_err("later");
+        assert!(refused.contains("version 2"), "{refused}");
+        assert_eq!(registry.len(), 0);
+        for version in ["", r#""manifest": 1, "#] {
+            registry.install(&of(version), "./p.json").expect("the version this app reads");
+        }
     }
 
     #[test]

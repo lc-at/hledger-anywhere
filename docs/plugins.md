@@ -27,7 +27,23 @@ again and says so.
 The API below cannot change a journal, and neither can anything built on it: only files
 an `open` granted can be written, through `host.save`.
 
+## Start from the starter
+
+[`docs/starter`](starter) is a whole plugin in two small files: it asks hledger for the largest
+accounts, lists them in a window, shows an account's postings when it is clicked, and draws
+again when the journal changes. Copy the folder, serve it anywhere this page can fetch from,
+and `plugins add` its `plugins.json`. While you write, `plugins reload` takes your changes, with
+no need to reload the page.
+
 ## The repository manifest
+
+`manifest` is the version of this format, which is `1`. A manifest of a later version is refused
+rather than half understood, and one that leaves it out is read as version 1.
+
+`files` lists every file the modules load, beside the modules themselves: other modules,
+libraries, images. They have to be in the manifest's own folder or under it. An added repository
+runs from a copy (see [Managing repositories](#managing-repositories)), and a file that is not
+listed is not in the copy.
 
 A manifest may also carry `themes` of its own, beside any a plugin declares:
 
@@ -35,6 +51,7 @@ A manifest may also carry `themes` of its own, beside any a plugin declares:
 {
   "manifest": 1,
   "name": "my plugins",
+  "files": ["./chart-data.js", "./vendor/d3.min.js"],
   "themes": [
     { "name": "gruvbox", "colors": { "background": "#282828", "accent": "#fabd2f" } }
   ],
@@ -107,9 +124,11 @@ promise, is reported as the plugin failing.
 | call | what it does |
 | --- | --- |
 | `host.name` | The plugin's own word. |
-| `host.hledger(command)` | Runs hledger and resolves with its standard output. Rejects with the reason it could not run. |
+| `host.signal` | An [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal), aborted when Ctrl+C stops this run. |
+| `host.hledger(command)` | Runs hledger and resolves with its standard output. Rejects with the reason it could not run. `command` is a line as typed, or a list of words, which needs no quoting: `['register', 'desc:corner shop']`. |
 | `host.say(text)` | Prints a line, the way the app prints its own. |
-| `host.window(title)` | Opens a window and returns a handle with `write(html)` and `close()`, or `null` if the browser blocked it. |
+| `host.window(title)` | Opens a window and returns a handle to it, or `null` if the browser blocked it. See [Windows](#windows). |
+| `host.on(event, handler)` | Calls `handler` when the `files` or the `theme` change, whoever changed them. Returns a function that stops it. |
 | `host.colors()` | The colours of the theme in use: `background`, `foreground`, `cursor`, `accent`, `dim`. Read on each call, so a window a plugin opens matches the terminal it came from. |
 | `host.setting(key)` | A setting this plugin remembered, or `null`. |
 | `host.remember(key, value)` | Remembers it, in the app's settings. |
@@ -119,9 +138,9 @@ promise, is reported as the plugin failing.
 | `host.refresh()` | Reads the `open`ed folder again, for files another program (an editor, say) changed. Resolves with `{changed: [...], missing: [...]}`, the paths taken in afresh and the paths that could no longer be read, plus `error` if the browser refused something, and never rejects. A changed file is what `host.read` returns from then on, hledger reads it, and `host.save` writes over it without refusing. A missing file is left as it was. With no folder open it changes nothing and both lists are empty. |
 
 Every row above is on every host, and is written down in three places that have to agree:
-`App::host` in `src/app.rs` sets nine of them, `assets/js/plugins.js` adds `host.name` and
-`host.window` in JavaScript, because a window has to be opened by the browser before the
-plugin awaits, and `scripts/host.mjs` builds the same host for the checks that run a plugin
+`App::host` in `src/app.rs` sets nine of them, `assets/js/plugins.js` adds `host.name`,
+`host.signal`, `host.on` and `host.window` in JavaScript, because a window has to be opened by
+the browser before the plugin awaits, and `scripts/host.mjs` builds the same host for the checks that run a plugin
 without an app. `node scripts/check-host-contract.mjs` reads all three and fails when they do
 not name the same methods, when a method takes a different number of arguments than the table
 writes, or when an answer differs from the one the table says it gives.
@@ -137,6 +156,42 @@ a read-only path reports an error rather than writing somewhere the app has no h
 for. `host.save` compares the disk with what the *app* last read, and the app reads the folder
 again before every command, so a window that holds text for a while has to check
 `host.read(path)` is still what it started from before it saves. `edit.js` does.
+
+A plugin cannot be killed. When Ctrl+C is pressed the prompt comes back at once and the host this
+run was given stops working: `say` prints nothing, `hledger` rejects, `save` answers with an
+error. A plugin with work of its own to stop, such as a `fetch`, passes it `host.signal`.
+
+## Windows
+
+`host.window(title)` answers with:
+
+| call | what it does |
+| --- | --- |
+| `write(html)` | Shows this page, in place of the one before. |
+| `close()` | Closes the window. |
+| `serve(functions)` | What the page may call, as an object of functions. |
+| `send(event, value)` | Tells the page something. |
+| `on('close', handler)` | Calls `handler` once the window is gone. Returns a function that stops it. |
+
+The page reaches its plugin through the window that opened it:
+
+```js
+// in the plugin
+view.serve({ balance: (account) => host.hledger(['balance', account]) });
+const stop = host.on('files', () => view.send('files'));
+view.on('close', stop);
+
+// in the page
+const app = window.opener.hledgerPlugins.connect(window);
+const text = await app.balance('assets');
+app.on('files', () => { /* ask again */ });
+```
+
+`connect` answers `null` when the app has been closed or reloaded since. Call `serve` before
+`write`, so the functions are there when the page looks. While a window is in view and somebody
+listens to `files`, the app looks at the open folder every two seconds, so an edit made in
+another program arrives too. Stop listening when the window closes, as above, or the handler
+stays for the rest of the visit.
 
 Four things worth knowing:
 
@@ -156,9 +211,9 @@ Four things worth knowing:
 
 - **Two modules.** The plugin decides what to ask hledger; `chart-window.js` decides what to
   draw. Both import the same file, so a chart type is one function from data to markup.
-- **A window can ask for more.** The plugin leaves a function on the opener
-  (`window.__chartBridges[token]`) that runs another command, and the page carries the
-  token. That is how clicking a mark charts its account without the window having an API.
+- **A window can ask for more.** The plugin serves its page a function that runs another
+  command. That is how clicking a mark charts its account, and how an open chart is drawn again
+  when the journal changes.
 - **Vendor what the window needs.** A window is a `blob:` document, so relative paths
   resolve against nothing. The chart window loads D3 by an absolute URL built from
   `import.meta.url`, so everything travels with the plugin that opens it.
@@ -206,9 +261,16 @@ travels to another instance with `settings export`.
 | command | what it does |
 | --- | --- |
 | `plugins` | Lists what is installed, and the repositories it came from. Bundled ones are marked. |
-| `plugins add <url or path>` | Reads a manifest and registers its plugins and themes. |
-| `plugins remove <url>` | Forgets them. |
-| `plugins reload` | Reads every installed repository again, importing modules afresh. |
+| `plugins add <url or path>` | Takes a copy of a repository and registers its plugins and themes. |
+| `plugins update` | Says which repositories have changed since their copy was taken, and in which files. |
+| `plugins update <url>` | Takes that repository as it is now. |
+| `plugins remove <url>` | Forgets them, and the copy. |
+| `plugins reload` | Takes every added repository as it is now. |
+
+A plugin reads the journal, so what runs is what was there when you added it. The app keeps a
+copy of the manifest and of every file it names, runs that copy, offline too, and never replaces
+it by itself. `plugins update` is how a new version comes in. The bundled repository is part of
+the app and changes with it, so it has no copy.
 
 Repositories are remembered in the app's settings, so they are installed again on the
 next visit. A path is served by the app's own server, so `./examples/plugins/plugins.json`

@@ -12,7 +12,7 @@
  */
 
 import { amountOf, axisControls, BUDGET, fit, frame, groupsOf, HEATMAP, interactive, nestTree, nothing, tick, valueScale, withDomain } from './chart-d3.js';
-import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, split } from './chart-data.js';
+import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, sideOf, split } from './chart-data.js';
 import { escape, mix } from './window-kit.js';
 
 /** The kinds this module draws. */
@@ -111,8 +111,8 @@ export function cashflowOf(report, options = {}) {
   const spending = [];
   for (const series of report.series) {
     const values = series.amounts.map((amount) => (amount ? amount.value : 0));
-    if (/^(income|revenues?)(:|$)/i.test(series.label)) income.push({ label: series.label, values: values.map((value) => -value) });
-    else if (/^expenses?(:|$)/i.test(series.label)) spending.push({ label: series.label, values });
+    if (sideOf(series) === 'income') income.push({ label: series.label, values: values.map((value) => -value) });
+    else if (sideOf(series) === 'expense') spending.push({ label: series.label, values });
   }
   const run = (values) => {
     let total = 0;
@@ -137,7 +137,7 @@ export function cashflowOf(report, options = {}) {
     net: totalIn.map((value, at) => value - totalOut[at]),
     unit: report.unit,
     cumulative: Boolean(options.cumulative),
-    others: leftOutOf(report.series.filter((series) => /^(income|revenues?|expenses?)(:|$)/i.test(series.label)).flatMap((series) => series.amounts)),
+    others: leftOutOf(report.series.filter((series) => sideOf(series)).flatMap((series) => series.amounts)),
   };
 }
 
@@ -151,7 +151,7 @@ function sum(values) {
  * and how many were left is said.
  */
 export function transactionsOf(register, limit = Infinity) {
-  const spending = register.postings.filter((posting) => /^expenses?(:|$)/i.test(posting.account));
+  const spending = register.postings.filter((posting) => sideOf(posting) === 'expense');
   const chosen = (spending.length ? spending : register.postings)
     .filter((posting) => posting.amount.value > 0)
     .map((posting) => ({ date: posting.date, account: posting.account, description: posting.description, value: posting.amount.value }));

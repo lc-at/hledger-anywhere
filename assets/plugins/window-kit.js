@@ -1,10 +1,10 @@
 /**
  * What every bundled plugin's window needs, once: escaping, the theme's colours, the page shown
- * while a window waits, and the bridge a window calls back through.
+ * while a window waits, and the two ends of the link between a window and its plugin.
  *
  * The chart and edit plugins each open a window of their own. They used to carry a copy of all
  * of this each, and five copies of `escape` had already started to differ in how they were
- * written. Pure apart from `bridge`, which registers on the page that opened the window.
+ * written.
  */
 
 /** The app's built-in theme, for a window whose page was written without colours of its own. */
@@ -82,17 +82,29 @@ export function beside(name) {
 }
 
 /**
- * Register a bridge a window can call back through, and return the token that finds it.
- *
- * The window is a page with no API of its own, so the bridge is an object on the page that
- * opened it, `window[registry][token]`, and the page carries its token. In node, where the
- * checks run the plugins, `globalThis` stands in for the window.
+ * Keep a window told of what changed in the app for as long as it is open: `theme` with the new
+ * colours, and `files` when `changed.files` is given, which is called first.
  */
-export function bridge(registry, prefix, api) {
-  bridge.count = (bridge.count || 0) + 1;
-  const token = `${prefix}-${bridge.count}-${Date.now().toString(36)}`;
-  const scope = typeof window === 'undefined' ? globalThis : window;
-  const bridges = (scope[registry] = scope[registry] || {});
-  bridges[token] = api;
-  return token;
+export function follow(host, view, changed = {}) {
+  const stops = [host.on('theme', () => view.send('theme', host.colors()))];
+  // Listening to the files has the folder looked at every other second, so only when asked.
+  if (changed.files) {
+    stops.push(host.on('files', () => {
+      changed.files();
+      view.send('files');
+    }));
+  }
+  view.on('close', () => { for (const stop of stops) stop(); });
+}
+
+/**
+ * The window's side of its plugin: what `view.serve` was given, and `on(event, handler)`. Null
+ * when the app was closed or reloaded, and in a window that was opened by nothing.
+ */
+export function connection() {
+  try {
+    return window.opener.hledgerPlugins.connect(window) || null;
+  } catch {
+    return null;
+  }
 }

@@ -126,8 +126,10 @@ export function commodityName(amount) {
  * convert it. The first version read the first number in a cell as the whole of it, which drew
  * an account holding 2.5 million IDR and some yuan as 3,500 of a unit called "CNY, 260 EUR...".
  * A bare 0, which is how hledger writes an empty cell, belongs to every commodity.
+ *
+ * `wanted` is the unit to read in when another report has already settled it.
  */
-export function inOneCommodity(cells) {
+export function inOneCommodity(cells, wanted = null) {
   const parsed = cells.map(amountsIn);
   const counts = new Map();
   for (const parts of parsed) {
@@ -139,7 +141,7 @@ export function inOneCommodity(cells) {
   }
   let main = null;
   for (const [key, count] of counts) if (!main || count > main.count) main = { key, count };
-  const [prefix, suffix] = main ? main.key.split('\u0000') : ['', ''];
+  const [prefix, suffix] = wanted ? [wanted.prefix, wanted.suffix] : main ? main.key.split('\u0000') : ['', ''];
   const others = new Set();
   const amounts = parsed.map((parts, index) => {
     let value = 0;
@@ -184,6 +186,53 @@ export function leftOut(others, unit, command = '') {
   return `Drawn in ${name}; amounts in ${listed} are left out. ${advice}`;
 }
 
+// --------------------------------------------------------------------------- account types
+
+/**
+ * What `accounts --types` says each account is, as a function from a name to hledger's letter,
+ * or null when it says nothing.
+ *
+ * A report clipped with --depth names accounts the list may not have. One of those is what it
+ * is under, or what everything under it is.
+ */
+export function accountTypes(text) {
+  const listed = new Map();
+  for (const row of String(text || '').split('\n')) {
+    const found = /^(.*?\S)\s+; type: (\w)/.exec(row);
+    if (found) listed.set(found[1], found[2]);
+  }
+  return (name) => {
+    for (let at = name; at; at = at.slice(0, Math.max(0, at.lastIndexOf(':')))) if (listed.has(at)) return listed.get(at);
+    const below = new Set([...listed].filter(([other]) => other.startsWith(`${name}:`)).map(([, type]) => type));
+    return below.size === 1 ? [...below][0] : null;
+  };
+}
+
+/**
+ * Whether an entry of a report is money coming in, `income`, or going out, `expense`: what
+ * hledger says its account is (`typed`), else what its name says, whatever its case.
+ */
+export function sideOf(entry) {
+  if (entry.side !== undefined) return entry.side;
+  const name = entry.label === undefined ? entry.account : entry.label;
+  if (/^(income|revenues?)(:|$)/i.test(name)) return 'income';
+  return /^expenses?(:|$)/i.test(name) ? 'expense' : null;
+}
+
+/** A report whose series and postings say which side they are on, from the accounts' types. */
+export function typed(report, types) {
+  if (!report || !types) return report;
+  const settle = (entry) => {
+    const type = types(entry.label === undefined ? entry.account : entry.label);
+    return { ...entry, side: type === 'R' ? 'income' : type === 'X' ? 'expense' : type ? null : sideOf(entry) };
+  };
+  return {
+    ...report,
+    ...(report.series ? { series: report.series.map(settle) } : {}),
+    ...(report.postings ? { postings: report.postings.map(settle) } : {}),
+  };
+}
+
 // --------------------------------------------------------------------------- series
 
 /** Amounts added up, keeping the commodity of the first one that has it. */
@@ -198,8 +247,8 @@ export function add(amounts) {
 }
 
 /** The total of every series in a period. */
-export function periodTotal(report, index) {
-  return add(report.series.map((series) => series.amounts[index]));
+export function periodTotal(report, index, which = 'amounts') {
+  return add(report.series.map((series) => series[which][index]));
 }
 
 /** The total of one series across every period. */
@@ -218,14 +267,43 @@ export function trimmed(report) {
   const empty = (index) => report.series.every((entry) => !entry.amounts[index] || entry.amounts[index].value === 0);
   let first = 0;
   let last = report.periods.length - 1;
-  while (first < last && empty(first)) first += 1;
-  while (last > first && empty(last)) last -= 1;
+  // One period alone is drawn as a ranking, which has nowhere to put the period before it.
+  const spare = report.before ? 1 : 0;
+  while (first < last - spare && empty(first)) first += 1;
+  while (last > first + spare && empty(last)) last -= 1;
   if (first === 0 && last === report.periods.length - 1) return { ...report, dropped: 0 };
   return {
     ...report,
     periods: report.periods.slice(first, last + 1),
-    series: report.series.map((entry) => ({ ...entry, amounts: entry.amounts.slice(first, last + 1) })),
+    series: report.series.map((entry) => ({
+      ...entry,
+      amounts: entry.amounts.slice(first, last + 1),
+      ...(entry.before ? { before: entry.before.slice(first, last + 1) } : {}),
+    })),
+    ...(report.before ? { before: { ...report.before, periods: report.before.periods.slice(first, last + 1) } } : {}),
     dropped: report.periods.length - (last - first + 1),
+  };
+}
+
+/**
+ * A report with the period before it alongside: each series has `before`, period for period.
+ * An account only the earlier period had is a series of nothing now, so what it was still counts.
+ * `past` is null when there was nothing to report then.
+ */
+export function withBefore(report, past, { from, to }) {
+  const blank = { value: 0, ...report.unit, raw: '', left: [] };
+  const across = (entry) => report.periods.map((_, at) => (entry && entry.amounts[at]) || blank);
+  const then = new Map((past ? past.series : []).map((entry) => [entry.label, entry]));
+  const now = new Set(report.series.map((entry) => entry.label));
+  const gone = [...then.values()].filter((entry) => !now.has(entry.label));
+  return {
+    ...report,
+    series: [
+      ...report.series.map((entry) => ({ ...entry, before: across(then.get(entry.label)) })),
+      ...gone.map((entry) => ({ label: entry.label, amounts: report.periods.map(() => blank), before: across(entry) })),
+    ],
+    others: [...new Set([...(report.others || []), ...(past ? past.others : [])])].sort(),
+    before: { from, to, empty: !past, periods: report.periods.map((_, at) => (past && past.periods[at]) || '') },
   };
 }
 
@@ -241,28 +319,33 @@ export function shape(report, options = {}) {
   const series = report.series.map((entry) => ({
     ...entry,
     amounts: entry.amounts.map((amount) => ({ ...amount })),
+    ...(entry.before ? { before: entry.before.map((amount) => ({ ...amount })) } : {}),
   }));
+  const rows = series.flatMap((entry) => (entry.before ? [entry.amounts, entry.before] : [entry.amounts]));
   let unit = report.unit || { prefix: '', suffix: '' };
   if (options.invert) {
-    for (const entry of series) for (const amount of entry.amounts) amount.value = -amount.value;
+    for (const row of rows) for (const amount of row) amount.value = -amount.value;
   }
   if (options.cumulative) {
-    for (const entry of series) {
+    for (const row of rows) {
       let running = 0;
-      for (const amount of entry.amounts) {
+      for (const amount of row) {
         running += amount.value;
         amount.value = running;
       }
     }
   }
   if (options.percent) {
-    const totals = report.periods.map((_, index) => series.reduce((sum, entry) => sum + (entry.amounts[index] ? entry.amounts[index].value : 0), 0));
-    for (const entry of series) {
-      entry.amounts.forEach((amount, index) => {
-        amount.value = totals[index] ? (100 * amount.value) / totals[index] : 0;
-        amount.prefix = '';
-        amount.suffix = '%';
-      });
+    for (const key of ['amounts', 'before']) {
+      const lists = series.map((entry) => entry[key]).filter(Boolean);
+      const totals = report.periods.map((_, index) => lists.reduce((sum, list) => sum + (list[index] ? list[index].value : 0), 0));
+      for (const list of lists) {
+        list.forEach((amount, index) => {
+          amount.value = totals[index] ? (100 * amount.value) / totals[index] : 0;
+          amount.prefix = '';
+          amount.suffix = '%';
+        });
+      }
     }
     unit = { prefix: '', suffix: '%' };
   }
@@ -301,6 +384,7 @@ export function chosenSeries(report, options = {}, fits = 7) {
     combine: (rest) => ({
       label: `other (${rest.length})`,
       amounts: report.periods.map((_, index) => add(rest.map((entry) => entry.amounts[index]))),
+      ...(report.before ? { before: report.periods.map((_, index) => add(rest.map((entry) => entry.before[index]))) } : {}),
       other: true,
     }),
   });

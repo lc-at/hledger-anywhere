@@ -21,7 +21,7 @@
  * Enter to chart that account on its own.
  */
 
-import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, split } from './chart-data.js';
+import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, split, sideOf } from './chart-data.js';
 import { escape, isLight, mix } from './window-kit.js';
 
 /** The kinds that read a report of their own rather than a balance report. */
@@ -32,17 +32,6 @@ export function isCustom(kind) {
 }
 
 // --------------------------------------------------------------------------- parsing
-
-/**
- * Whether an account is the root or under it, whatever the case: a journal may say `Expenses`
- * where the demo says `expenses`, and both mean the same top-level account. Matching only
- * lowercase drew an empty calendar and an empty waterfall from a real journal full of spending.
- */
-function under(account, root) {
-  const name = String(account).toLowerCase();
-  const top = root.toLowerCase();
-  return name === top || name.startsWith(`${top}:`);
-}
 
 /** `2024-01-05` as a local date, with no timezone in the middle. */
 export function dateOf(text) {
@@ -234,7 +223,7 @@ export function groupsOf(hierarchy) {
 export function byDay(report) {
   const totals = new Map();
   for (const posting of report.postings) {
-    if (!under(posting.account, 'expenses')) continue;
+    if (sideOf(posting) !== 'expense') continue;
     if (posting.amount.value <= 0) continue;
     totals.set(posting.date, (totals.get(posting.date) || 0) + posting.amount.value);
   }
@@ -244,7 +233,7 @@ export function byDay(report) {
   return {
     days,
     unit: report.unit,
-    others: leftOutOf(report.postings.filter((posting) => under(posting.account, 'expenses')).map((posting) => posting.amount)),
+    others: leftOutOf(report.postings.filter((posting) => sideOf(posting) === 'expense').map((posting) => posting.amount)),
     total: days.reduce((sum, day) => sum + day.value, 0),
   };
 }
@@ -254,30 +243,35 @@ export function byDay(report) {
  *
  * Only income and expense accounts take part: moving money between two asset accounts is not
  * income and must not appear as one. Expense categories are the first segment below
- * `expenses`, because a waterfall with one bar per leaf account is unreadable.
+ * the top expense account, because a waterfall with one bar per leaf account is unreadable.
  */
 export function waterfall(report) {
   let income = 0;
   const categories = new Map();
+  const sources = new Set();
   for (const posting of report.postings) {
-    if (under(posting.account, 'income')) {
+    const [root, category] = posting.account.split(':');
+    if (sideOf(posting) === 'income') {
       income += -posting.amount.value;
-    } else if (under(posting.account, 'expenses')) {
-      const [, category = 'other'] = posting.account.split(':');
-      categories.set(category, (categories.get(category) || 0) + posting.amount.value);
+      sources.add(root);
+    } else if (sideOf(posting) === 'expense') {
+      const account = category ? `${root}:${category}` : root;
+      categories.set(account, (categories.get(account) || 0) + posting.amount.value);
     }
   }
+  // Two top accounts can each have a category of the same name, which are then two steps.
+  const names = [...categories.keys()].map((account) => account.split(':')[1] || 'other');
   const expenses = [...categories]
-    .map(([label, value]) => ({ label, value }))
+    .map(([account, value], at) => ({ label: names.filter((name) => name === names[at]).length > 1 ? account : names[at], account, value }))
     .filter((category) => Math.abs(category.value) > 0.005)
     .sort((left, right) => Math.abs(right.value) - Math.abs(left.value));
   const spent = expenses.reduce((sum, category) => sum + category.value, 0);
   const steps = [
-    { label: 'income', value: income, kind: 'income' },
-    ...expenses.map((category) => ({ label: category.label, value: -category.value, kind: 'expense' })),
+    { label: 'income', value: income, kind: 'income', account: sources.size === 1 ? [...sources][0] : 'type:r' },
+    ...expenses.map((category) => ({ label: category.label, account: category.account, value: -category.value, kind: 'expense' })),
     { label: 'net', value: income - spent, kind: 'net' },
   ];
-  const drawn = report.postings.filter((posting) => under(posting.account, 'income') || under(posting.account, 'expenses'));
+  const drawn = report.postings.filter((posting) => sideOf(posting));
   return { steps, unit: report.unit, others: leftOutOf(drawn.map((posting) => posting.amount)), income, spent, net: income - spent };
 }
 
@@ -320,9 +314,9 @@ export function flows(report, order = null) {
   for (const series of report.series) {
     const value = seriesTotal(series).value;
     const account = series.label;
-    if (/^(income|revenues?)(:|$)/i.test(account)) {
+    if (sideOf(series) === 'income') {
       if (-value > 0.005) sources.push({ account, label: shortName(account), value: -value, kind: 'income' });
-    } else if (/^expenses?(:|$)/i.test(account)) {
+    } else if (sideOf(series) === 'expense') {
       if (value > 0.005) sinks.push({ account, label: shortName(account), value, kind: 'expense' });
     }
   }
@@ -345,7 +339,7 @@ export function flows(report, order = null) {
     total: Math.max(income, spent),
     unit: report.unit || { prefix: '', suffix: '' },
     others: leftOutOf(report.series
-      .filter((series) => /^(income|revenues?|expenses?)(:|$)/i.test(series.label))
+      .filter((series) => sideOf(series))
       .flatMap((series) => series.amounts)),
   };
 }
@@ -932,7 +926,7 @@ function drawSeries(svg, model, colors, hooks, state) {
       high = Math.max(high, 0);
     }
   } else {
-    for (const series of visible) for (const value of series.values) { low = Math.min(low, value); high = Math.max(high, value); }
+    for (const series of visible) for (const value of [...series.values, ...(series.before || [])]) { low = Math.min(low, value); high = Math.max(high, value); }
     // Zero is on the axis when it is near the data; a balance that hovers around 9,000 is
     // not flattened into a line at the top of a chart that starts at nothing.
     if (low >= 0 && low <= high * 0.35) low = 0;
@@ -989,8 +983,14 @@ function drawSeries(svg, model, colors, hooks, state) {
         .attr('fill', visible[0].colour).attr('fill-opacity', 0.18));
     }
     for (const series of visible) {
+      if (!series.before) continue;
+      paths.push(plot.append('path').datum(series.before).attr('class', 'line before')
+        .attr('fill', 'none').attr('stroke', series.colour).attr('stroke-width', 1.5)
+        .attr('stroke-opacity', 0.65).attr('stroke-dasharray', '5 4'));
+    }
+    for (const series of visible) {
       paths.push(plot.append('path').datum(series.values).attr('class', 'line')
-        .attr('fill', 'none').attr('stroke', series.colour).attr('stroke-width', 2)
+        .attr('fill', 'none').attr('stroke', series.colour).attr('stroke-width', series.total ? 3 : 2)
         .attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round'));
     }
   }
@@ -1065,8 +1065,11 @@ function drawSeries(svg, model, colors, hooks, state) {
     }
     const rows = [...values]
       .sort((left, right) => right.value - left.value)
-      .map((entry) => ({ colour: entry.series.colour, label: entry.series.label, value: amountOf(entry.value, unit) }));
-    if (stacked || visible.length > 1) {
+      .flatMap((entry) => [
+        { colour: entry.series.colour, label: entry.series.label, value: amountOf(entry.value, unit) },
+        ...beforeRow(model, entry.series, index),
+      ]);
+    if (stacked || (visible.length > 1 && !model.series.some((series) => series.total))) {
       rows.push({ label: 'total', value: amountOf(values.reduce((sum, entry) => sum + entry.value, 0), unit) });
     }
     const top = Math.min(...values.map((entry) => y(entry.top)));
@@ -1165,6 +1168,12 @@ function drawSeries(svg, model, colors, hooks, state) {
 
 // ---------------------------------------------------------------- a ranking
 
+/** What a series was in the period before, as a tooltip's row, when the chart compares. */
+function beforeRow(model, series, index) {
+  if (!series.before || !model.before) return [];
+  return [{ label: model.before.periods[index] || 'before', value: amountOf(series.before[index], model.unit) }];
+}
+
 /** One bar per account, largest first, labelled on the left and valued on the right. */
 function drawBar(svg, model, colors, hooks, state) {
   const { d3, width, height, root } = frame(svg);
@@ -1252,7 +1261,7 @@ function drawColumns(svg, model, colors, hooks, state) {
   }
   const unit = model.unit;
   const count = model.periods.length;
-  const values = visible.flatMap((series) => series.values);
+  const values = visible.flatMap((series) => [...series.values, ...(series.before || [])]);
   const margin = { top: 12, right: 12, bottom: 28, left: 12 };
   const tickCount = Math.max(2, Math.floor((height - margin.top - margin.bottom) / 46));
   const { scale: y, ticks } = valueScale(d3, model.log, Math.min(0, ...values), Math.max(0, ...values),
@@ -1271,7 +1280,7 @@ function drawColumns(svg, model, colors, hooks, state) {
 
   const cells = [];
   model.periods.forEach((period, at) => {
-    visible.forEach((series, key) => cells.push({ series, key, at, period, value: series.values[at] || 0 }));
+    visible.forEach((series, key) => cells.push({ series, key, at, period, value: series.values[at] || 0, before: series.before ? series.before[at] : null }));
   });
   const columns = root.append('g').selectAll('rect').data(cells).join('rect')
     .attr('x', (cell) => x(cell.at) + inner(cell.key))
@@ -1282,10 +1291,18 @@ function drawColumns(svg, model, colors, hooks, state) {
     .attr('fill', (cell) => cell.series.colour);
   interactive(columns, {
     d3, svg, hooks, colors,
-    tip: (cell) => ({ title: cell.period, rows: [{ colour: cell.series.colour, label: cell.series.label, value: amountOf(cell.value, unit) }] }),
+    tip: (cell) => ({ title: cell.period, rows: [{ colour: cell.series.colour, label: cell.series.label, value: amountOf(cell.value, unit) }, ...beforeRow(model, cell.series, cell.at)] }),
     account: (cell) => (model.drillable && !cell.series.other ? cell.series.label : null),
     label: (cell) => `${cell.series.label}, ${cell.period}, ${amountOf(cell.value, unit)}`,
   });
+
+  // Where each column stood the period before: a line across it, a little wider than it is.
+  root.append('g').selectAll('line').data(cells.filter((cell) => cell.before !== null)).join('line')
+    .attr('class', 'before')
+    .attr('x1', (cell) => x(cell.at) + inner(cell.key) - 1).attr('x2', (cell) => x(cell.at) + inner(cell.key) + inner.bandwidth() + 1)
+    .attr('y1', (cell) => y(cell.before)).attr('y2', (cell) => y(cell.before))
+    .attr('stroke', colors.foreground).attr('stroke-width', 2).attr('stroke-dasharray', '3 2')
+    .style('pointer-events', 'none');
 
   const widest = Math.max(...model.periods.map((period) => period.length)) * 6.6 + 12;
   const every = Math.max(1, Math.ceil(widest / Math.max(1, x.step())));
@@ -1607,13 +1624,13 @@ function drawWaterfall(svg, data, colors, hooks, state) {
   interactive(rects, {
     d3, svg, hooks, colors,
     tip: (bar) => ({
-      title: bar.kind === 'expense' ? `expenses:${bar.label}` : bar.label,
+      title: bar.kind === 'expense' && bar.account ? bar.account : bar.label,
       rows: [
         { label: amountOf(bar.value, data.unit) },
         ...(bar.kind === 'expense' && data.income > 0 ? [{ label: `${percent(-bar.value, data.income)} of income` }] : []),
       ],
     }),
-    account: (bar) => (bar.other ? null : bar.kind === 'income' ? 'income' : bar.kind === 'expense' ? `expenses:${bar.label}` : null),
+    account: (bar) => bar.account || null,
     label: (bar) => `${bar.label}, ${amountOf(bar.value, data.unit)}`,
   });
 

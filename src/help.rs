@@ -137,19 +137,20 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         word: "plugins",
-        usage: "plugins [add|remove|reload] [url]",
+        usage: "plugins [add|update|remove] [url]",
         group: "App",
         summary: "list the installed plugins, or add and remove repositories",
         detail: "A plugin is a command the app does not implement itself, fetched at \
                  runtime from a repository. The manifest is authoritative for the words, \
-                 the help and the completion, so installing one costs a fetch and runs \
-                 no code until a command of its own is used. Reloading re-reads the \
-                 repositories, and a plugin this page has already loaded keeps running the \
-                 code it was loaded with: reloading the page is what runs new code.",
+                 the help and the completion, so installing one runs no code until \
+                 a command of its own is used. A repository you add is copied into this \
+                 browser and runs from the copy, so it works without a network and does not \
+                 change until you say so: update says what is new, and update with the \
+                 repository's address takes it. reload takes everything that is new at once.",
         examples: &[
             ("plugins", "list what is installed"),
             ("plugins add /plugins/plugins.json", "install a repository"),
-            ("plugins reload", "re-read the repositories, without new code for one already loaded"),
+            ("plugins update", "say which repositories have changed"),
         ],
     },
     Entry {

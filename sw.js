@@ -23,6 +23,11 @@ const VERSION = new URL(self.location.href).searchParams.get('v') || 'dev';
 // js/hledger-worker.js builds the same name.
 const CACHE = `hledger-anywhere-${VERSION}`;
 
+// The copies js/plugins.js takes of the repositories a visitor added. Not named like the caches
+// above, so a new engine does not drop them.
+const PLUGINS = 'hledger-plugins';
+const COPIES = '/plugin-copies/';
+
 /**
  * Everything the build ships but the engine, so one visit is enough to work without a
  * network. The page asks for most of it before this worker is there to see, and for a
@@ -69,6 +74,7 @@ const SHELL = [
   '/plugins/edit-window.js',
   '/plugins/reconcile.js',
   '/plugins/reconcile-data.js',
+  '/plugins/reconcile-overview.js',
   '/plugins/reconcile-window.js',
   '/plugins/vendor/ace/ace.js',
   '/plugins/vendor/d3/d3.min.js',
@@ -105,6 +111,10 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data === 'claim') event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') {
@@ -112,6 +122,22 @@ self.addEventListener('fetch', (event) => {
   }
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  if (url.pathname.startsWith(COPIES)) {
+    // Never from the network: a file that is not in the copy is one nobody agreed to run.
+    event.respondWith(
+      (async () => {
+        const found = await (await caches.open(PLUGINS)).match(request.url);
+        if (!found) {
+          return new Response('not in the copy of this plugin', { status: 404 });
+        }
+        const headers = new Headers(found.headers);
+        headers.set('x-plugin-copy', 'yes');
+        return new Response(found.body, { headers });
+      })(),
+    );
     return;
   }
 

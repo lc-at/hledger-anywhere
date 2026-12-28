@@ -76,7 +76,7 @@ any command, the app's own and hledger's (`balance?`).
 | `clear` | Clear the screen. |
 | `history [words\|clear]` | List the commands you have run, or those containing words; `clear` forgets them. |
 | `theme [name]` | List colour themes, or select one. |
-| `plugins [add\|remove\|reload]` | List installed plugins, or manage repositories. |
+| `plugins [add\|update\|remove\|reload]` | List installed plugins, or manage repositories. |
 | `settings [export\|import]` | Show what is remembered, or move it between instances. |
 | `?` | Help, the engine's version and checksum. |
 
@@ -130,9 +130,10 @@ repository manifest. One repository is bundled and installed at every start, so 
 
 ```
 hledger.journal » plugins
-2 plugins, installed
-  chart           open a chart of hledger's numbers in a window
+3 plugins, installed
+  chart           chart hledger's numbers in a window: chart [options] <type> [query]
   edit            edit a loaded journal in a window
+  reconcile       check an account against a statement, in a window
 Repositories
   /plugins/plugins.json  bundled
 ```
@@ -140,8 +141,10 @@ Repositories
 The manifest is authoritative for the word, the help text and completion, so an installed
 repository costs one fetch and runs no code until a command is used. A repository may be
 any URL the page can fetch, and a plugin runs with the page's own reach: you name it, so
-you trust it. See [docs/plugins.md](docs/plugins.md) for the manifest, the host API and a
-worked example.
+you trust it. What runs is a copy taken when you added it, offline too: `plugins update` says
+what has changed since, and takes it only for a repository you name. See
+[docs/plugins.md](docs/plugins.md) for the manifest, the host API and a small plugin to start
+from.
 
 ### chart
 
@@ -176,6 +179,8 @@ account names and patterns.
 | `--top N` | the N largest accounts, the rest as "other" | those, pie, sankey |
 | `--sort name\|value` | order by name, or by size | line, bar, stacked, pie, multiples |
 | `--invert` | flip the sign, so income reads as positive | line, bar, stacked, pie, multiples |
+| `--total` | the sum of the accounts as a line of its own | line, bar with an interval |
+| `--compare` | the equally long period before, dashed behind this one | line, bar with an interval |
 
 ```
 chart cashflow -p 2026                        what came in, what went out, what was kept
@@ -186,11 +191,15 @@ chart --animate treemap -p 2026 expenses      where the money went, month by mon
 chart heatmap --depth 2 expenses              every category in every month at a glance
 chart --top 5 pie -p 2026 expenses            2026's five largest expenses
 chart line -H assets liabilities              balances at each month's end
+chart --total line -H type:al                 net worth, month by month
+chart --compare line -p 2026 expenses         this year against the last
 ```
 
 A chart over time is monthly unless the query names an interval. Sankey and cash flow go
 two levels deep unless the query sets `--depth`; `budget`, `swarm` and `histogram` chart
-`expenses` when no account is named. `--pivot payee` (or a tag) breaks any balance chart
+expenses when no account is named. What is income and what is an expense is what hledger says
+an account's type is, so `revenues`, or a journal in another language that declares its types,
+is charted the same way. `--pivot payee` (or a tag) breaks any balance chart
 down by payee, and clicking a payee opens its spending month by month.
 
 The window has no buttons or fields. What is drawn comes from the command; under it, an
@@ -199,6 +208,9 @@ else is done to the chart: hover a mark for its numbers, click a legend entry to
 series out and put it back, scroll to zoom, drag to pan, double-click to reset, and click
 a mark to chart that account over time. Tab then Enter does the same from the keyboard, `s`
 and `p` save the chart as SVG or PNG, and Escape or the browser's Back goes back.
+
+An open chart is drawn again when the journal changes, keeping the zoom and the series you
+took out.
 
 A line that cannot be charted is answered in the terminal with no window opened, and says
 what to type. `chart?` explains each type and option; Tab after `chart` lists them.
@@ -212,10 +224,14 @@ so rather than losing the work.
 ### reconcile
 
 ```
+reconcile                                             which accounts need it
 reconcile assets:bank:checking --statement 2026-09-30
 ```
 
-`reconcile` opens a window on the account's postings since its last balance assertion,
+Alone, `reconcile` lists the accounts with the date each was last asserted and how many lines
+have not been cleared since, the longest waiting first. Pick one to open it.
+
+With an account, it opens a window on the account's postings since its last balance assertion,
 the point the balance was last proven. Lines already cleared are hidden ("40 cleared
 postings hidden", with a control to show them), so it opens on what is left. An account
 holding more than one currency shows one of them and says which: lines in another currency
@@ -370,6 +386,11 @@ node scripts/check-open-folder.mjs
 # Ctrl+C, and a prompt that does not wait for the engine. Needs dist/ and Chrome as above.
 node scripts/check-typing.mjs
 
+# Plugins in the app: a repository runs from its copy until it is updated, Ctrl+C gives the
+# prompt back from a stuck one, and open windows follow the journal and the theme. Needs
+# dist/ and Chrome as above.
+node scripts/check-plugins.mjs
+
 # A first visit downloads the engine once, and the next works with the server gone. Needs
 # dist/ and Chrome as above.
 node scripts/check-visits.mjs
@@ -421,6 +442,7 @@ assets/js/hledger-worker.js  the WASI runtime, off the main thread
 assets/js/hledger-wasi.js    the main-thread bridge, window.hledgerWasi
 assets/js/plugins.js         the plugin loader and the host API
 assets/plugins/              the bundled repository: chart, edit, reconcile
+docs/starter/                a small plugin to start from
 assets/wasm/hledger.wasm     the engine, fetched at build time and verified
 assets/icons/                the ledger mark, drawn by scripts/make-icons.py
 src/terminal/                the line editor, commands, messages, quoting (pure)

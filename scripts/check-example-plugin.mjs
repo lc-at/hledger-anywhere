@@ -35,21 +35,21 @@ import {
 } from './chart-fixtures.mjs';
 
 import Chart, { build, parseReport, read } from '../assets/plugins/chart.js';
-import { OPTIONS, TYPES, closestType, command, drill, line, matchField, parse, pivotOf, quote, related, title, tokenize, typeOf } from '../assets/plugins/chart-args.js';
-import { amountsIn, chosen, inOneCommodity, leftOut, shape, trimmed } from '../assets/plugins/chart-data.js';
+import { OPTIONS, TYPES, closestType, command, drill, earlier, line, matchField, parse, pivotOf, quote, related, title, tokenize, typeOf } from '../assets/plugins/chart-args.js';
+import { accountTypes, amountsIn, chosen, inOneCommodity, leftOut, shape, sideOf, trimmed, withBefore } from '../assets/plugins/chart-data.js';
 import { beeswarm, bins, budgetView, cashflowOf, categoryOf, edge, intensity, ranks, readBudget, transactionsOf, viewMore } from '../assets/plugins/chart-more.js';
 import { HOLD, MOVE, ease, periodOf, positionAt, timeline } from '../assets/plugins/chart-play.js';
 import { cardColour, cascade, groupsOf, leafTotal, nestTree, readTreeSeries, treeAt } from '../assets/plugins/chart-d3.js';
 import Edit from '../assets/plugins/edit.js';
 import Reconcile, { fileFor, findQueries, fingerprint, parseLine, rankCandidates, resolveAccount, resolveTarget } from '../assets/plugins/reconcile.js';
-import { assertionText, carry, checkpoints, snapshot, fillCommodity, fillCommodityIn, markConflicts, moveAccount, neighbour, placement, setMarks, formatHeader, formatPosting, hints, inferStyle, journalAmount, markTransaction, moveRefusal, ordered, parseHeader, parsePosting, parseInput, plan, readAmount, readPrint, readTransaction, readable, remark, summarize, template, textOf, toMinor, visibleRows } from '../assets/plugins/reconcile-data.js';
+import { assertionText, carry, checkpoints, rescale, snapshot, standings, fillCommodity, fillCommodityIn, markConflicts, moveAccount, neighbour, placement, setMarks, formatHeader, formatPosting, hints, inferStyle, journalAmount, markTransaction, moveRefusal, ordered, parseHeader, parsePosting, parseInput, plan, readAmount, readPrint, readTransaction, readable, remark, summarize, template, textOf, toMinor, visibleRows } from '../assets/plugins/reconcile-data.js';
 import { matching, page as reconcilePage, partHint } from '../assets/plugins/reconcile-window.js';
 import { GENERIC_JOURNAL, GENERIC_PRINT, RECONCILE_JOURNAL, RECONCILE_PRINT } from './reconcile-fixtures.mjs';
-import { makeHost } from './host.mjs';
+import { makeHost, tell, windows } from './host.mjs';
 
 import { page as editPage } from '../assets/plugins/edit-window.js';
 import { alsoLine } from '../assets/plugins/chart-window.js';
-import { FALLBACK_COLORS, beside, bridge, colorsOf, escape, isLight, mix, shell } from '../assets/plugins/window-kit.js';
+import { FALLBACK_COLORS, beside, colorsOf, escape, isLight, mix, shell } from '../assets/plugins/window-kit.js';
 import {
   CUSTOM,
   byDay,
@@ -370,7 +370,6 @@ check('an amount is written as a person writes it', format(money('-$1234.56')) =
     colors: COLORS,
     title: 'spending',
     command: 'balance expenses -M -O csv',
-    token: 'token-1',
     kind: null,
     module: '/plugins/chart-window.js',
     scripts: ['/plugins/vendor/d3/d3.min.js'],
@@ -388,12 +387,12 @@ check('an amount is written as a person writes it', format(money('-$1234.56')) =
   check('the numbers are in the page already, not left to a script', html.includes('<table') && html.includes('2024-02'), '');
   check('with the heading and the range above them', html.includes('spending') && html.includes('3 periods'), '');
   check('and the command that produced it', html.includes('balance expenses -M -O csv'), '');
-  check('the data carries the token and the colours', html.includes('token-1') && html.includes(COLORS.accent), '');
+  check('the data carries the colours', html.includes(COLORS.accent), '');
   check('and the theme is declared to the browser', html.includes('color-scheme: light'), '');
   check('it escapes anything that could close a script element',
     !page({
       report: { ...report, series: [{ label: '</script><script>', amounts: report.series[0].amounts }] },
-      colors: COLORS, title: 'x', command: 'c', token: 't', module: 'm',
+      colors: COLORS, title: 'x', command: 'c', module: 'm',
     }).includes('</script><script>'), '');
 }
 
@@ -402,7 +401,7 @@ check('an amount is written as a person writes it', format(money('-$1234.56')) =
 /**
  * A host that records what the plugin did, in the order it did it.
  *
- * The plugin writes a page and registers a bridge; both are per run, and the bridge is what a
+ * The plugin writes a page and serves it a function; both are per run, and the function is what a
  * window asks through, so a stub keeps them. The rest is the shared host: what varies is the
  * query's answer, the files it is drawn from, and where a window's html goes. A journal is
  * loaded, which is what every chart below is drawn from.
@@ -468,7 +467,7 @@ function stub({ hledger = async () => MONTHLY_CSV, files = [{ path: 'journal.jou
   check('it shows something while it waits', log.pages[0].includes('Reading hledger'), '');
   check('it titles the window after what it is charting', log.title === 'hledger: line: expenses', log.title);
   check('it asks hledger for the query, monthly', log.asked[0] === 'balance expenses -M -O csv', log.asked[0]);
-  check('it registers a bridge for a click to ask through', typeof globalThis.__chartBridges === 'object', '');
+  check('it serves its window a function for a click to ask through', typeof windows.at(-1).served.requery === 'function', '');
   check('and says what it drew', log.said[0] === 'chart: line of 3 accounts over 3 periods, the last $1,286.40, up $86.40, in a new window.', log.said[0]);
   check('the page it wrote is the chart', last().includes('<svg class="chart"') && !last().includes('<button'), '');
   check('and it loads D3 from beside the plugin', last().includes('vendor/d3/d3.min.js') && !last().includes('chart.umd'), '');
@@ -477,13 +476,12 @@ function stub({ hledger = async () => MONTHLY_CSV, files = [{ path: 'journal.jou
 }
 
 {
-  // The plugin's half of following a mark or a link: the bridge runs any line chart takes.
+  // The plugin's half of following a mark or a link: what it serves runs any line chart takes.
   const { host, log } = stub();
   await Chart.run('--log bar -p 2026 coffee', host);
   check('the example from the request asks hledger for the query alone',
     log.asked[0] === 'balance -p 2026 coffee -O csv' && log.pages[log.pages.length - 1].includes('"options":{"log":true}'), log.asked[0]);
-  const token = /"token":"([^"]+)"/.exec(log.pages[log.pages.length - 1])[1];
-  const bridge = globalThis.__chartBridges[token];
+  const bridge = windows.at(-1).served;
   const answer = await bridge.requery('--log line -p 2026 expenses:food:coffee');
   check('a window\'s line is run, and comes back with what the window needs',
     log.asked[log.asked.length - 1] === 'balance -p 2026 expenses:food:coffee -M -O csv' && answer.kind === 'line'
@@ -754,17 +752,136 @@ const TREE_MONTHS = [
     log.said[0] === 'chart: bar, played over 3 periods, 2024-01 to 2024-03, in a new window.' && log.pages[log.pages.length - 1].includes('id="timeline"'), log.said[0]);
 }
 
+// ------------------------------------------------------------------ income and spending by type, a total, and the period before
+
+{
+  const types = accountTypes('Einnahmen     ; type: R\nAusgaben      ; type: X\nAusgaben:Essen  ; type: X\nGiro  ; type: C\nBeides:Lohn  ; type: R\nBeides:Miete  ; type: X\nohne\n');
+  check('an account is what hledger types it, or its nearest parent is, or everything under it is',
+    types('Ausgaben') === 'X' && types('Ausgaben:Wohnen:Miete') === 'X' && types('Giro') === 'C' && types('Beides') === null && types('Bei') === null && types('ohne') === null, '');
+  const csv = '"account","2026-01","2026-02"\n"Einnahmen:Lohn","-900.00 EUR","-900.00 EUR"\n"Ausgaben:Essen","60.00 EUR","70.00 EUR"\n"Giro","840.00 EUR","830.00 EUR"\n';
+  const flows = cashflowOf(parseReport('cashflow', csv, {}, types), {});
+  check('a cash flow finds income and spending under any name', JSON.stringify(flows).includes('Ausgaben:Essen') && !JSON.stringify(flows).includes('Giro'), JSON.stringify(flows).slice(0, 300));
+  check('and with no types to go by, by the usual names, revenues among them',
+    sideOf({ label: 'Revenues:Sales' }) === 'income' && sideOf({ label: 'expenses' }) === 'expense' && sideOf({ account: 'incomes' }) === null
+    && sideOf({ label: 'income:x', side: null }) === null, '');
+  const steps = parseReport('waterfall', '"txnidx","date","code","description","account","amount","total"\n"1","2026-01-01","","a","Einnahmen","-10.00 EUR","0"\n"1","2026-01-01","","a","Ausgaben:Essen","4.00 EUR","0"\n', {}, types).steps;
+  check('a waterfall step opens the account it stands for', steps.map((step) => step.account || '-').join() === 'Einnahmen,Ausgaben:Essen,-', JSON.stringify(steps));
+}
+
+{
+  const back = (args, periods) => { const found = earlier(parse(args), periods); return found.error || found.command; };
+  check('the period before a year, a month, a week and a few days is as long, and just before',
+    back('--compare line -p 2026 food', ['2026-01', '2026-12']) === 'balance food -b 2025-01-01 -e 2026-01-01 -M -O csv'
+    && back('--compare line -W -b 2026-01-05 food -e 2026-01-19', ['2026-W02', '2026-W03']) === 'balance food -b 2025-12-22 -e 2026-01-05 -W -O csv'
+    && back('--compare line --period=2026-03 --daily food', ['2026-03-01', '2026-03-31']) === 'balance food -b 2026-02-01 -e 2026-03-01 --daily -O csv'
+    && back('--compare line -D -p 2026-03-10..2026-03-13', ['2026-03-10', '2026-03-12']) === 'balance -b 2026-03-07 -e 2026-03-10 -D -O csv'
+    && back('--compare line -Q', ['2026Q1', '2026Q2']) === 'balance -b 2025-07-01 -e 2026-01-01 -Q -O csv'
+    && back('--compare line -Y', ['2025', '2026']) === 'balance -b 2023-01-01 -e 2025-01-01 -Y -O csv',
+    [back('--compare line -p 2026 food', ['2026-01', '2026-12']), back('--compare line -W -b 2026-01-05 food -e 2026-01-19', ['2026-W02', '2026-W03']), back('--compare line --period=2026-03 --daily food', ['2026-03-01', '2026-03-31'])].join(' | '));
+  check('weeks cut short at the ends still move by as many days',
+    back('--compare line -W -p 2026-01', ['2026-01-01..2026-01-07', '2026-01-29..2026-02-04']) === 'balance -b 2025-11-27 -e 2026-01-01 -W -O csv', back('--compare line -W -p 2026-01', ['2026-01-01..2026-01-07', '2026-01-29..2026-02-04']));
+  check('what cannot be compared or summed is refused, with what to do',
+    /rather than date:/.test(parse('--compare line date:2026').error) && /chart --total bar -M food/.test(parse('--total bar food').error)
+    && /--percent do not go together/.test(parse('--total --percent line').error) && /--animate plays them/.test(parse('--compare --animate bar -M').error)
+    && Boolean(parse('--compare pie').error) && /a day, a week/.test(back('--compare line -p "every 2 weeks"', ['2026-01-01..2026-01-14', '2026-01-15..2026-01-28'])), parse('--total bar food').error);
+
+  const now = read('"account","2026-01","2026-02","2026-03"\n"a","1.00 EUR","2.00 EUR","0"\n"b","10.00 EUR","20.00 EUR","0"\n');
+  const past = read('"account","2025-10","2025-11","2025-12"\n"b","5.00 EUR","6.00 EUR","7.00 EUR"\n"gone","1.00 EUR","1.00 EUR","1.00 EUR"\n', now.unit);
+  const report = withBefore(now, past, { from: '2025-10-01', to: '2025-12-31' });
+  const view = viewOf({ report, colors: COLORS, title: 't', kind: 'line', options: { total: true, compare: true }, command: '' });
+  const drawn = Object.fromEntries(view.data.series.map((series) => [series.label, `${series.values.join()}/${series.before.join()}`]));
+  check('the total sums every account, and each has the period before beside it, one that ended included',
+    JSON.stringify(drawn) === JSON.stringify({ b: '10,20/5,6', a: '1,2/0,0', gone: '0,0/1,1', total: '11,22/6,7' }), JSON.stringify(drawn));
+  check('the subtitle and the table say what is dashed', /dashed is 2025-10 to 2025-11/.test(view.sub) && view.table.includes('The period before') && view.table.includes('7.00 EUR'), view.sub);
+  const nothing = viewOf({ report: withBefore(now, null, { from: '2025-10-01', to: '2025-12-31' }), colors: COLORS, title: 't', kind: 'line', options: { compare: true }, command: '' });
+  check('with nothing before, the chart is drawn and says so', /nothing from 2025-10-01 to 2025-12-31 to compare with/.test(nothing.sub), nothing.sub);
+  const shaped = shape(report, { cumulative: true, invert: true });
+  check('the shape of the chart is the shape of what it is compared with', shaped.series.find((entry) => entry.label === 'b').before.map((amount) => amount.value).join() === '-5,-11,-18', '');
+
+  let step = 0;
+  const { host, log } = stub({ hledger: async () => { step += 1; return step === 1 ? '"account","2026-01","2026-02"\n"a","1.00 EUR","2.00 EUR"\n' : '"account","2025-11","2025-12"\n"a","3.00 EUR","4.00 EUR"\n'; } });
+  await Chart.run('--compare line -p 2026-01..2026-03 a', host);
+  check('a chart compared asks hledger twice', log.asked.join(' | ') === 'balance -p 2026-01..2026-03 a -M -O csv | balance a -b 2025-11-01 -e 2026-01-01 -M -O csv', log.asked.join(' | '));
+  const window = windows.at(-1);
+  tell(host, 'files');
+  tell(host, 'theme');
+  check('its window hears that the files changed, and the new colours', window.sent.map(([event]) => event).join() === 'files,theme' && window.sent[1][1] === COLORS, JSON.stringify(window.sent));
+  window.shut();
+  tell(host, 'files');
+  check('and nothing once it is closed', window.sent.length === 2, '');
+}
+
+{
+  const text = `2026-01-01 open
+    assets:bank            10 EUR = 10 EUR
+    assets:bank:savings     5 EUR
+    equity                -15 EUR
+
+2026-01-05 * shop
+    assets:bank            -1 EUR
+    ; a comment
+    assets:cash             1 EUR
+
+2026-01-06 tea
+    assets:cash            -1 EUR @@ "US D" 2
+    ! expenses:tea          1 EUR
+
+2026-02-01 proven
+    assets:bank             0 EUR ==* 14 EUR
+
+2026-02-03 lunch
+    * assets:bank          -3 EUR
+    assets:cash             1 USD
+    expenses:food           2 EUR
+`;
+  const all = standings(text, ['assets:bank', 'assets:bank:savings', 'assets:cash', 'assets:unused']);
+  check('the accounts are listed longest waiting first, and one with subaccounts is proven only with them',
+    JSON.stringify(all.map((entry) => [entry.account, entry.asserted, entry.uncleared, entry.oldest]))
+      === JSON.stringify([['assets:bank:savings', null, 1, '2026-01-01'], ['assets:cash', null, 2, '2026-01-06'], ['assets:bank', '2026-02-01', 0, null]].sort((a, b) => (a[1] || '').localeCompare(b[1] || ''))), JSON.stringify(all));
+  check('and in the commodity most of its lines are in', all.map((entry) => entry.commodity).join() === 'EUR,EUR,EUR', all.map((entry) => entry.commodity).join());
+
+  const style = { commodity: 'EUR', side: 'R', spaced: true, decimal: '.', precision: 2 };
+  check('a balance typed with more places than the currency has is not the one without them',
+    parseInput('1.234', style) !== parseInput('1.23', style) && readable(parseInput('1.234', style), style) === '1.234 EUR' && journalAmount(parseInput('-1.234', style), style) === '-1.234 EUR'
+    && readable(parseInput('1.230', style), style) === '1.23 EUR', String(parseInput('1.234', style)));
+  check('and an amount keeps its value in the units of another precision', rescale(123, 2, 4) === 12300 && rescale(12345, 4, 2) === 123.45 && rescale(null, 2, 4) === null, '');
+}
+
+{
+  // The help is written by hand and the keys are code, so one is held to the other.
+  const bundled = JSON.parse(await readFile(new URL('../assets/plugins/plugins.json', import.meta.url), 'utf8'));
+  const chart = bundled.plugins.find((plugin) => plugin.name === 'chart');
+  const names = { Esc: 'Escape', Space: ' ', left: 'ArrowLeft', right: 'ArrowRight' };
+  const rows = chart.sections.find((section) => section.title === 'In the window').rows.map(([form]) => form);
+  const claimed = rows.flatMap((form) => form.split(/,\s*|\s+/)).filter((word) => /^(.|Esc|Space|left|right)$/.test(word));
+  const dead = claimed.filter((word) => keyFor({ key: names[word] || word }) === null);
+  check('every key chart? names does something', claimed.length >= 6 && !dead.length, dead.join(', '));
+  const said = KEYS.flatMap(([form]) => form.split(/,\s*|\s+/)).map((word) => ({ '←': 'left', '→': 'right' }[word] || word)).filter((word) => !claimed.includes(word) && !rows.some((form) => form.includes(word)));
+  check('and every key the window names is in chart?', !said.length, said.join(', '));
+  const options = chart.sections.find((section) => section.title === 'Chart options').rows.map(([form]) => form.split(' ')[0].slice(2));
+  check('as is every option the chart takes, and in completion', Object.keys(OPTIONS).every((name) => options.includes(name) && chart.completes.includes(`--${name}`)), options.join());
+
+  // A copy of this repository runs without the network, so whatever a module loads is listed.
+  const listed = [...bundled.files, ...bundled.plugins.map((plugin) => plugin.module)];
+  const missing = [];
+  for (const file of listed.filter((name) => !name.includes('vendor'))) {
+    const source = await readFile(new URL(`../assets/plugins/${file}`, import.meta.url), 'utf8');
+    for (const [, name] of source.matchAll(/(?:from |beside\()'(?:\.\/)?([^']+\.js)'/g)) if (!listed.includes(`./${name}`)) missing.push(`${file} loads ${name}`);
+  }
+  check('every file the bundled plugins load is in the manifest\'s files', !missing.length, missing.join('; '));
+}
+
 // ------------------------------------------------------------------ cascaded cards, flows of money, and purchases
 
 {
   const asked = (args) => build(args).command;
   check('the new types ask for what they draw, spending unless an account is named',
-    asked('cashflow -p 2026') === 'balance -p 2026 -M --depth 2 -O csv' && asked('budget -p 2026') === 'balance --budget expenses -p 2026 -O csv'
-    && asked('swarm -p 2026') === 'register expenses -p 2026 -O csv' && asked('histogram food') === 'register food -O csv'
+    asked('cashflow -p 2026') === 'balance -p 2026 -M --depth 2 -O csv' && asked('budget -p 2026') === 'balance --budget type:x -p 2026 -O csv'
+    && asked('swarm -p 2026') === 'register type:x -p 2026 -O csv' && asked('histogram food') === 'register food -O csv'
     && asked('pack expenses') === 'balance --tree expenses -O csv' && asked('--animate pack expenses') === 'balance --tree expenses -M -O csv',
     [asked('cashflow -p 2026'), asked('budget -p 2026'), asked('swarm -p 2026')].join(' | '));
   check('and their related charts carry that default by name',
-    related(parse('swarm -p 2026')).map((link) => link.args).join(' ; ') === 'histogram expenses -p 2026 ; calendar expenses -p 2026 ; bar expenses -p 2026',
+    related(parse('swarm -p 2026')).map((link) => link.args).join(' ; ') === 'histogram type:x -p 2026 ; calendar type:x -p 2026 ; bar type:x -p 2026',
     related(parse('swarm -p 2026')).map((link) => link.args).join(' ; '));
   check('the new names have aliases', typeOf('beeswarm') === 'swarm' && typeOf('bubbles') === 'pack' && typeOf('bullet') === 'budget', '');
 }
@@ -1264,52 +1381,119 @@ const TREE_MONTHS = [
 
 
 {
-  // `plugins reload` forgets this page's record of imported modules, but the browser keeps
-  // them by URL for the life of the document, so importing one again returns what was already
-  // evaluated, whatever the file says now. The loader has to say that rather than look as
-  // though the reload brought in new code. Node caches modules the same way, so the same
-  // conversation can be had here.
-  const dir = await mkdtemp(join(tmpdir(), 'hla-plugin-reload-'));
-  const pluginUrl = new URL('file://' + join(dir, 'demo-plugin.js')).href;
-  const manifestUrl = new URL('file://' + join(dir, 'plugins.json')).href;
-  await writeFile(join(dir, 'demo-plugin.js'), "export default { run(args, host) { host.say('ran v1'); } };\n");
-  // `window` has to be the global itself: the plugin bridges are read back off globalThis by
-  // the checks below, and window-kit writes them to `window` when it exists.
+  // The loader itself, outside a browser: node has no pop-ups, no service worker and no Cache
+  // Storage, so those are stood in for by the least that behaves the same.
   globalThis.window = globalThis;
-  globalThis.document = globalThis.document || { baseURI: new URL('file://' + join(dir, 'index.html')).href };
+  globalThis.document = globalThis.document || { baseURI: 'https://app.invalid/' };
+  const popups = [];
+  globalThis.open = () => {
+    const popup = { closed: false, document: { visibilityState: 'visible' }, location: { replace() { popup.document = { visibilityState: 'visible' }; } }, setInterval() {}, addEventListener() {}, close() { popup.closed = true; } };
+    popups.push(popup);
+    return popup;
+  };
+  const kept = new Map();
+  const nameOf = (request) => new URL(request.url || request, 'https://app.invalid/').href;
+  globalThis.caches = { open: async () => ({
+    match: async (request) => (kept.has(nameOf(request)) ? kept.get(nameOf(request)).clone() : undefined),
+    put: async (request, response) => { kept.set(nameOf(request), response); },
+    delete: async (request) => kept.delete(nameOf(request)),
+    keys: async () => [...kept.keys()].map((url) => ({ url })),
+  }) };
   await import(new URL('../assets/js/plugins.js', import.meta.url).href);
   const loader = globalThis.window.hledgerPlugins;
+
+  const dir = await mkdtemp(join(tmpdir(), 'hla-plugin-loader-'));
+  const manifestUrl = new URL('file://' + join(dir, 'plugins.json')).href;
+  await writeFile(join(dir, 'demo.js'), `export default { async run(args, host) {
+    globalThis.demo = { host };
+    if (args === 'stuck') { await new Promise(() => {}); return; }
+    if (args === 'late') { await new Promise((resolve) => setTimeout(resolve, 30)); host.say('too late'); globalThis.demo.done = true; return; }
+    if (args === 'window') {
+      const view = host.window('demo');
+      globalThis.demo.view = view;
+      view.serve({ add: (a, b) => a + b });
+      view.on('close', host.on('files', () => { globalThis.demo.files = (globalThis.demo.files || 0) + 1; }));
+      return;
+    }
+    await host.hledger(['register', 'desc:two words', 'a"b']);
+  } };\n`);
   const said = [];
-  const host = makeHost({
-    name: 'demo',
-    colors: () => ({}),
-    say: (text) => said.push(text),
-    window: () => ({ write() {}, close() {} }),
-    // Nothing is loaded and nothing can be: the plugin below only says something.
-    backend: { files: () => [], read: () => null, save: async (path) => ({ error: `${path} is not loaded` }), refresh: async () => ({ changed: [], missing: [] }) },
-    hledger: async () => { throw new Error('the demo plugin does not ask hledger'); },
-  });
-  check('the plugin loader is loadable outside a browser', Boolean(loader && loader.run && loader.reset), String(typeof loader));
-  if (loader) {
-    await loader.run(manifestUrl, './demo-plugin.js', 'demo', '', host);
-    check('the first run says nothing about reloading', !said.some((text) => /already loaded/.test(text)), JSON.stringify(said));
-    await writeFile(join(dir, 'demo-plugin.js'), "export default { run(args, host) { host.say('ran v2'); } };\n");
-    await loader.reset();
-    await loader.run(manifestUrl, './demo-plugin.js', 'demo', '', host);
-    check('a run after a reload says the page still has the old code, and what to do about it',
-      /already loaded in this page/.test(said.join(' ')) && /Reload the page to run new plugin code/.test(said.join(' ')),
-      JSON.stringify(said));
-    await loader.run(manifestUrl, './demo-plugin.js', 'demo', '', host);
-    check('and it says it once, not on every command afterwards',
-      said.filter((text) => /already loaded/.test(text)).length === 1, JSON.stringify(said));
-  }
+  const asked = [];
+  const app = { say: (text) => said.push(text), hledger: async (command) => { asked.push(command); return ''; }, save: async () => ({ ok: true }), refresh: async () => ({ changed: [], missing: [] }) };
+  const go = (args) => loader.run(manifestUrl, './demo.js', 'demo', args, app);
+
+  await go('');
+  check('host.hledger quotes a list so each word arrives whole', JSON.stringify(tokenize(asked[0])) === JSON.stringify(['register', 'desc:two words', 'a"b']), asked[0]);
+
+  const stuck = go('stuck');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  loader.stop();
+  check('a plugin that never finishes gives the prompt back when it is stopped', (await stuck).stopped === true, '');
+  const { host: left } = globalThis.demo;
+  const refusal = await left.hledger('balance').catch((error) => error.message);
+  check('and the host it was given does nothing any more',
+    left.signal.aborted && refusal === 'stopped' && left.window('x') === null && (await left.save('a', 'b')).error === 'stopped', refusal);
+  const late = go('late');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  loader.stop();
+  await late;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  check('one that finishes after it was stopped prints nothing', globalThis.demo.done && !said.length, said.join());
+
+  await go('window');
+  const popup = popups.at(-1);
+  const link = loader.connect(popup);
+  const told = [];
+  link.on('news', (value) => told.push(value));
+  globalThis.demo.view.send('news', 7);
+  check('a window reaches what its plugin serves, and hears what it sends', link.add(1, 2) === 3 && told.join() === '7', told.join());
+  check('and a page the plugin did not open reaches nothing', loader.connect({}) === null, '');
+  loader.emit('files');
+  await Promise.resolve();
+  popup.closed = true;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  loader.emit('files');
+  await Promise.resolve();
+  check('a closed window\'s listeners are let go', globalThis.demo.files === 1 && loader.connect(popup) === null, String(globalThis.demo.files));
+  let unknown = '';
+  try { globalThis.demo.host.on('weather', () => {}); } catch (error) { unknown = error.message; }
+  check('an event there is none of is said', /there is no weather event; there are files and theme/.test(unknown), unknown);
+
+  // Copies: what a repository's files were when it was added, until the change is taken.
+  const remote = { 'plugins.json': '{"plugins":[{"module":"./a.js"}],"files":["lib/b.js"]}', 'a.js': 'one', 'lib/b.js': 'two' };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const name = String(url).replace('https://far.invalid/x/', '');
+    return name in remote ? new Response(remote[name]) : new Response('', { status: 404 });
+  };
+  const far = 'https://far.invalid/x/plugins.json';
+  const first = await loader.look(far);
+  check('a repository is read whole, its modules and the files it lists', !first.error && !first.known && JSON.stringify(first.changed) === '[]' && !kept.size, JSON.stringify(first));
+  await loader.keep(far);
+  remote['lib/b.js'] = 'two, changed';
+  const second = await loader.look(far);
+  check('a change to any of them is found and named, and the copy is what it was',
+    second.known && second.changed.join() === 'lib/b.js' && (await loader.kept(far)).text === remote['plugins.json']
+    && (await Promise.all([...kept.values()].map((response) => response.clone().text()))).includes('two'), JSON.stringify(second));
+  await loader.keep(far);
+  check('taking it makes it the copy', !(await loader.look(far)).changed.length, '');
+  const before = kept.size;
+  await loader.prune();
+  check('and what nothing runs from any more is dropped', kept.size === before - 3, `${before} to ${kept.size}`);
+  delete remote['lib/b.js'];
+  check('a listed file that is not there is said', /lib\/b\.js answered 404/.test((await loader.look(far)).error || ''), '');
+  remote['plugins.json'] = '{"files":["../../secret.js"]}';
+  check('and one outside the repository is refused', /not beside the manifest/.test((await loader.look(far)).error || ''), '');
+  await loader.forget(far);
+  check('a repository that was removed has no copy', !(await loader.kept(far)).text, '');
+  globalThis.fetch = realFetch;
   await rm(dir, { recursive: true, force: true });
 }
 
 {
   check('reconcile reads an account and its flags', JSON.stringify(parseLine('mandiri --statement 2026-09-30 --balance "664,092.01"'))
     === JSON.stringify({ account: 'mandiri', statement: '2026-09-30', balance: '664,092.01', commodity: null }), JSON.stringify(parseLine('mandiri --statement 2026-09-30 --balance "664,092.01"')));
-  check('and says what is wrong with a line', /^which account\?/.test(parseLine('').error) && /--wat is not something reconcile takes/.test(parseLine('x --wat').error)
+  check('and says what is wrong with a line', /^which account\?/.test(parseLine('--balance 5').error) && !parseLine('').error && /--wat is not something reconcile takes/.test(parseLine('x --wat').error)
     && /one account at a time/.test(parseLine('a b').error) && /--statement takes a date/.test(parseLine('a --statement 30/9').error), '');
   const accounts = ['Assets:Mandiri', 'Assets:Mandiri:Now5782', 'Assets:BCADigital', 'Assets:BCADigital:Saving4139', 'Assets:BNI:Taplus8650', 'Assets:Cash'];
   check('an account is found by any part of its name, case aside, preferring the top of a branch',
@@ -1387,9 +1571,8 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
     log.asked.join(' | '));
   check('and says what it opened', log.said[0] === 'reconcile: 6 postings of Assets:Bank:Checking in IDR since the balance asserted on 2026-08-31, in a new window.', log.said[0]);
   const html = log.pages[log.pages.length - 1];
-  check('the window carries the postings, the statement date, and its token', html.includes('"statementDate":"2026-09-30"') && html.includes('reconcile-window.js') && /"token":"reconcile-/.test(html), '');
-  const token = /"token":"([^"]+)"/.exec(html)[1];
-  const link = globalThis.__reconcileBridges[token];
+  check('the window carries the postings, the statement date, and its page', html.includes('"statementDate":"2026-09-30"') && html.includes('reconcile-window.js'), '');
+  const link = windows.at(-1).served;
   const shownPrint = /"fingerprint":"([^"]*)"/.exec(html)[1];
   const rows = readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking').rows;
   const all = rows.slice(0, 5).map((row) => row.id);
@@ -1411,7 +1594,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
   // A transaction rewritten as text, and one emptied, through the plugin's own save.
   const { host, log, files } = reconcileHost();
   await Reconcile.run('checking', host);
-  const link = Object.values(globalThis.__reconcileBridges).pop();
+  const link = windows.at(-1).served;
   const rows = readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking').rows;
   const edits = {
     [rows[0].id]: { text: '2026-09-01 * Coffee  ; checked\n    Expenses:Food    21000 IDR\n    Assets:Bank:Checking' },
@@ -1428,7 +1611,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
 {
   const { host, files } = reconcileHost({ writable: false });
   await Reconcile.run('checking', host);
-  const link = Object.values(globalThis.__reconcileBridges).pop();
+  const link = windows.at(-1).served;
   const printed = fingerprint(readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking'));
   const answer = await link.apply({ ticked: [readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking').rows[0].id], finish: null, fingerprint: printed });
   check('a file not from an opened folder is never written', /cannot be written: it did not come from an opened folder/.test(answer.error || '') && files['fixture.journal'] === RECONCILE_JOURNAL, answer.error);
@@ -1438,7 +1621,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
   // Another program leaves the journal with an assertion that fails: nothing is written on top.
   const { host, files, log } = reconcileHost();
   await Reconcile.run('checking', host);
-  const link = Object.values(globalThis.__reconcileBridges).pop();
+  const link = windows.at(-1).served;
   const broken = `${RECONCILE_JOURNAL}\n2026-09-30 * Reconciled with statement\n    Assets:Bank:Checking    0.00 IDR = 1.00 IDR\n`;
   files['fixture.journal'] = broken;
   log.outside.push('fixture.journal');
@@ -1451,7 +1634,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
   // the person sets them once, and the window keeps them.
   const first = reconcileHost();
   await Reconcile.run('checking', first.host);
-  const link = globalThis.__reconcileBridges[/"token":"(reconcile-[^"]+)"/.exec(first.log.pages[first.log.pages.length - 1])[1]];
+  const link = windows.at(-1).served;
   link.setLines(true);
   link.setStyle('transaction');
   const second = reconcileHost({ settings: first.log.remembered });
@@ -1471,7 +1654,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
   await Reconcile.run('nothing-like-it', host);
   check('an account that is not there is said, with no window, and where to look',
     /^reconcile: no account matches nothing-like-it\. Type accounts to list them\.$/.test(log.said[0]) && !log.pages.length, log.said[0]);
-  const page = reconcilePage({ data: readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking'), colors: COLORS, token: 't', files: [{ path: 'x', writable: false }], statementDate: '2026-09-30', statementBalance: '</script>', fingerprint: '', module: 'm.js' });
+  const page = reconcilePage({ data: readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking'), colors: COLORS, files: [{ path: 'x', writable: false }], statementDate: '2026-09-30', statementBalance: '</script>', fingerprint: '', module: 'm.js' });
   check('the page escapes what it is given and says when nothing can be written', !page.includes('</script>"') && page.includes('id="readonly"') && !page.includes('id="progress"'), '');
 }
 
@@ -1485,10 +1668,10 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
   check('a journal hledger cannot read is said', broken.log.said[0] === 'reconcile: no journal is loaded', broken.log.said[0]);
   const late = reconcileHost();
   let calls = 0;
-  await Reconcile.run('checking', { ...late.host, hledger: async (command) => { calls += 1; if (command.startsWith('print')) throw new Error('print failed'); return late.host.hledger(command); } });
+  await Reconcile.run('checking', { ...late.host, hledger: async (command) => { calls += 1; if (String(command).startsWith('print')) throw new Error('print failed'); return late.host.hledger(command); } });
   check('and so is a print that fails, in the window too', late.log.said[0] === 'reconcile: print failed' && late.log.pages.some((html) => html.includes('print failed')), late.log.said[0]);
   const empty = reconcileHost();
-  await Reconcile.run('savings', { ...empty.host, hledger: async (command) => (command.startsWith('print') ? '[]' : empty.host.hledger(command)) });
+  await Reconcile.run('savings', { ...empty.host, hledger: async (command) => (String(command).startsWith('print') ? '[]' : empty.host.hledger(command)) });
   check('an account with no postings is said', empty.log.said[0] === 'reconcile: Assets:Savings has no postings to reconcile.', empty.log.said[0]);
   const wrong = reconcileHost();
   await Reconcile.run('checking --wat', wrong.host);
@@ -1496,7 +1679,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
 
   const failing = reconcileHost({ failSave: true });
   await Reconcile.run('checking', failing.host);
-  const link = Object.values(globalThis.__reconcileBridges).pop();
+  const link = windows.at(-1).served;
   const rows = readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking').rows;
   const print = fingerprint(readPrint(RECONCILE_PRINT, 'Assets:Bank:Checking'));
   const refused = await link.apply({ ticked: [rows[0].id], finish: null, fingerprint: print });
@@ -1505,7 +1688,7 @@ function reconcileHost({ writable = true, failSave = false, settings = {},
   const moved = reconcileHost();
   await Reconcile.run('checking', moved.host);
   moved.files['fixture.journal'] = RECONCILE_JOURNAL.replace('Assets:Bank:Checking    5000000.00 IDR', 'Assets:Moved    5000000.00 IDR');
-  const movedLink = Object.values(globalThis.__reconcileBridges).pop();
+  const movedLink = windows.at(-1).served;
   const missed = await movedLink.apply({ ticked: [rows[1].id], finish: null, fingerprint: print });
   check('a posting whose line is not where hledger said is not written', /^Not written: its line was not found/.test(missed.error || ''), missed.error);
   const previewed = movedLink.preview({ ticked: [rows[0].id], finish: null });
@@ -1564,8 +1747,7 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
     last().includes('vendor/ace/ace.js') && last().includes('2024-01-01 opening'), '');
   check('a writable file says how to save it', last().includes('Ctrl+S or Cmd+S saves it to disk'), '');
 
-  const token = /"token":"([^"]+)"/.exec(last())[1];
-  await globalThis.__editBridges[token].save('changed\n');
+  await windows.at(-1).served.save('changed\n');
   check('the window saves through the plugin, to the file it opened',
     JSON.stringify(log.saved) === JSON.stringify([['hledger.journal', 'changed\n']]), JSON.stringify(log.saved));
 }
@@ -1583,10 +1765,9 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
 {
   const refusing = editHost({ files: FILES, contents: CONTENTS, save: async () => ({ error: 'it changed on disk since it was opened' }) });
   await Edit.run('', refusing.host);
-  const token = /"token":"([^"]+)"/.exec(refusing.last())[1];
   let refused = '';
   try {
-    await globalThis.__editBridges[token].save('x');
+    await windows.at(-1).served.save('x');
   } catch (error) {
     refused = error.message;
   }
@@ -1597,7 +1778,7 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
   const contents = { ...CONTENTS };
   const { host, last } = editHost({ files: FILES, contents, save: async (path, text) => { contents[path] = text; return { ok: true }; } });
   await Edit.run('', host);
-  const link = globalThis.__editBridges[/"token":"([^"]+)"/.exec(last())[1]];
+  const link = windows.at(-1).served;
   await Promise.all([link.save('one\n'), link.save('two\n')]);
   await link.save('three\n');
   check('saving again from the same window is not an outside edit', contents['hledger.journal'] === 'three\n', contents['hledger.journal']);
@@ -1629,7 +1810,7 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
 }
 
 {
-  const html = editPage({ path: 'a&b.journal', contents: 'x', writable: true, colors: COLORS, token: 't', module: 'm', scripts: [] });
+  const html = editPage({ path: 'a&b.journal', contents: 'x', writable: true, colors: COLORS, module: 'm', scripts: [] });
   check('the editor page escapes the file name and follows the theme',
     html.includes('a&amp;b.journal') && html.includes('color-scheme: light') && html.includes(COLORS.background), '');
 }
@@ -1646,13 +1827,6 @@ check('the colours a window is drawn in are the host\'s, read on each call', col
 check('the waiting page is the theme, with its title escaped',
   shell(COLORS, '<x>', 'Reading hledger…').includes('&lt;x&gt;') && shell(COLORS, 't', 'm').includes(COLORS.background), '');
 check('a file beside the plugins is an absolute URL', /^file:\/\/.*\/assets\/plugins\/vendor\/d3\/d3\.min\.js$/.test(beside('vendor/d3/d3.min.js')), beside('vendor/d3/d3.min.js'));
-{
-  const first = bridge('__checkBridges', 'check', { a: 1 });
-  const second = bridge('__checkBridges', 'check', { a: 2 });
-  check('every bridge gets a token of its own, and keeps its api under it',
-    first !== second && globalThis.__checkBridges[first].a === 1 && globalThis.__checkBridges[second].a === 2, `${first} ${second}`);
-}
-
 // ------------------------------------------------------------------ the repository itself
 
 const manifest = JSON.parse(
@@ -1745,7 +1919,6 @@ const d3Page = page({
   colors: COLORS,
   title: 'where the money went',
   command: 'balance --tree expenses -O csv',
-  token: 't',
   kind: 'treemap',
   module: 'about:blank',
   scripts: ['https://example.invalid/d3.min.js'],
@@ -1756,7 +1929,7 @@ check('a shaped chart draws into an svg and keeps the table',
 check('and so does a balance chart',
   page({
     report: monthly, colors: COLORS, title: 'spending', command: 'balance expenses -M -O csv',
-    token: 't', kind: null, module: 'about:blank', scripts: [],
+    kind: null, module: 'about:blank', scripts: [],
   }).includes('<svg class="chart"'));
 check('the treemap headline counts leaves, not parents',
   headlineFor('treemap', tree) === '3 accounts, $698.90 at the leaves',
@@ -2105,7 +2278,7 @@ check('every bundled plugin documents itself for `<command>?`',
 
   const { host, log, files } = reconcileHost();
   await Reconcile.run('checking --statement 2026-09-30', host);
-  const link = Object.values(globalThis.__reconcileBridges).pop();
+  const link = windows.at(-1).served;
   const stages = [];
   const coffee = data.rows[0];
   const ticked = await link.change({ kind: 'tick', changes: [{ id: coffee.id, on: true }], targets: { [coffee.id]: snapshot(coffee) }, style: 'posting' }, (stage) => stages.push(stage));

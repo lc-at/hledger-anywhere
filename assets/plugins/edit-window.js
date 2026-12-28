@@ -3,19 +3,15 @@
  *
  * Shared by both sides of the plugin. The plugin imports `page` to write the window;
  * the window imports `mount` to draw it. The data travels in a JSON block, the editor
- * arrives as a classic script from beside this plugin, and the window calls back through
- * a bridge on its opener, the same shape the chart window uses.
+ * arrives as a classic script from beside this plugin, and the window calls back what the
+ * plugin serves it.
  */
 
-import { FALLBACK_COLORS, escape, isLight, mix } from './window-kit.js';
+import { FALLBACK_COLORS, connection, escape, isLight, mix } from './window-kit.js';
 
-/** The whole document, with the file in a JSON block and the editor to be mounted. */
-export function page({ path, contents, writable, colors, token, module, scripts = [] }) {
-  const data = JSON.stringify({ path, contents, writable, colors, token }).replace(/</g, '\\u003c');
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>hledger: ${escape(path)}</title>
-<style>
-  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
+/** The page's CSS, apart from the page so a window can take a new theme without a new page. */
+function styles(colors) {
+  return `  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
   html, body { height: 100%; }
   body { margin:0; background:${colors.background}; color:${colors.foreground};
     font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif; display:flex; flex-direction:column; }
@@ -28,7 +24,16 @@ export function page({ path, contents, writable, colors, token, module, scripts 
     border-top:1px solid ${colors.dim}55; min-height:22px; }
   #status { color:${colors.dim}; font-size:12px; }
   #warn { color:${colors.accent}; font-size:12px; }
-</style></head>
+`;
+}
+
+/** The whole document, with the file in a JSON block and the editor to be mounted. */
+export function page({ path, contents, writable, colors, module, scripts = [] }) {
+  const data = JSON.stringify({ path, contents, writable, colors }).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>hledger: ${escape(path)}</title>
+<style id="look">
+${styles(colors)}</style></head>
 <body>
 <header>
   <h1>${escape(path)}</h1>
@@ -93,16 +98,15 @@ export function mount(root = document) {
       show(warn, 'This file has nowhere to write. Open its folder with open in the terminal first.');
       return;
     }
-    const bridges = window.opener && window.opener.__editBridges;
-    const bridge = bridges && bridges[data.token];
-    if (!bridge) {
+    const link = connection();
+    if (!link) {
       show(warn, 'This window has lost touch with the app. Run edit again.');
       return;
     }
     try {
       show(status, 'Saving…');
       const text = editor.getValue();
-      await bridge.save(text);
+      await link.save(text);
       // Typing goes on while the write is under way, and that part is not saved.
       dirty = editor.getValue() !== text;
       show(status, dirty ? 'Unsaved changes' : 'Saved');
@@ -111,6 +115,14 @@ export function mount(root = document) {
       show(status, '');
       show(warn, error && error.message ? error.message : String(error));
     }
+  }
+
+  const link = connection();
+  if (link) {
+    link.on('theme', (next) => {
+      root.getElementById('look').textContent = styles(next);
+      editor.setTheme(defineTheme(window.ace, next));
+    });
   }
 
   window.addEventListener('beforeunload', (event) => {

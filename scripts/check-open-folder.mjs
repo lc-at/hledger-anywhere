@@ -26,6 +26,9 @@ const OUTSIDE = `${JOURNAL}
 
 /** The picker's answer, and the folder's files as another program would write and read them. */
 const FOLDER = `(() => {
+  window.__popups = [];
+  const open = window.open.bind(window);
+  window.open = (...given) => { const popup = open(...given); window.__popups.push(popup); return popup; };
   const folder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('books', { create: true });
   window.showDirectoryPicker = folder;
   window.__write = async (path, bytes) => {
@@ -44,9 +47,9 @@ const FOLDER = `(() => {
 const write = (tab, name, bytes) => tab.eval(`__write(${JSON.stringify(name)}, ${JSON.stringify([...Buffer.from(bytes)])})`);
 const onDisk = async (tab, name) => Buffer.from(await tab.eval(`__bytes(${JSON.stringify(name)})`));
 
-/** Save from the newest editor window, by the bridge its Ctrl+S calls: 'saved', or the refusal. */
+/** Save from the newest editor window, as its Ctrl+S does: 'saved', or the refusal. */
 const save = (tab, text) => tab.eval(
-  `Object.values(window.__editBridges).at(-1).save(${JSON.stringify(text)}).then(() => 'saved', (error) => error.message)`,
+  `window.hledgerPlugins.connect(window.__popups.at(-1)).save(${JSON.stringify(text)}).then(() => 'saved', (error) => error.message)`,
 );
 
 const EDITING = 'edit: hledger.journal in a new window.';

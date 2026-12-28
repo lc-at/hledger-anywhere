@@ -4,6 +4,7 @@
  * Everything here is data in and data out, so all of it is checked in node:
  *
  *   readPrint(json, account)    the postings to reconcile, from `print -O json`
+ *   standings(text, accounts)   which accounts need reconciling, from `print -x`
  *   summarize(state)            opening, ticked, expected, statement and the difference
  *   hints(postings, difference) where a difference is likely to come from
  *   plan(...)                   the exact text changes that record the result
@@ -44,6 +45,43 @@ export function styleOf(amount, fallbackPrecision = 2) {
   };
 }
 
+/**
+ * The decimal places an amount needs to be written exactly. hledger's style for a commodity can
+ * have fewer than an amount in it was written with. Past ten places it is the tail of a
+ * division, which nobody typed.
+ */
+function placesOf(amount) {
+  let { mantissa, places } = quantityOf(amount);
+  while (places > 0 && mantissa % 10 === 0) {
+    mantissa /= 10;
+    places -= 1;
+  }
+  return Math.min(places, 10);
+}
+
+/** The style that writes this one amount exactly. */
+export function exactStyle(amount) {
+  const style = styleOf(amount);
+  return { ...style, precision: Math.max(style.precision, placesOf(amount)) };
+}
+
+/** A sum of minor units without the dust floating point leaves on one typed with extra places. */
+const settled = (minor) => (minor == null || Number.isInteger(minor) ? minor : Number(minor.toFixed(8)));
+
+/**
+ * Minor units and the style to write them in. A figure typed with more places than the
+ * commodity has is not a whole number of minor units, and is written with the places it needs.
+ */
+function exactly(minor, style) {
+  const [whole, extra = ''] = Math.abs(minor).toFixed(8).replace(/\.?0+$/, '').split('.');
+  return Number.isInteger(minor) ? { digits: String(Math.abs(minor)), style } : { digits: `${whole}${extra}`, style: { ...style, precision: style.precision + extra.length } };
+}
+
+/** The same amount counted in the units of another precision. */
+export function rescale(minor, from, to) {
+  return minor == null || from === to ? minor : settled(minor * 10 ** (to - from));
+}
+
 /** A commodity symbol as hledger reads it: bare when it can be, quoted when it cannot. */
 function symbol(commodity) {
   if (!commodity) return '';
@@ -55,9 +93,10 @@ function symbol(commodity) {
  * Grouping is not safe to write: in a journal without a commodity directive hledger reads
  * `970,000 IDR` as 970.000, and an assertion written that way fails.
  */
-export function journalAmount(minor, style) {
+export function journalAmount(minor, given) {
   const negative = minor < 0;
-  const digits = String(Math.abs(minor)).padStart(style.precision + 1, '0');
+  const { digits: plain, style } = exactly(minor, given);
+  const digits = plain.padStart(style.precision + 1, '0');
   const whole = style.precision ? digits.slice(0, -style.precision) : digits;
   const fraction = style.precision ? `${style.decimal}${digits.slice(-style.precision)}` : '';
   const number = `${negative ? '-' : ''}${whole}${fraction}`;
@@ -68,9 +107,10 @@ export function journalAmount(minor, style) {
 }
 
 /** An amount for reading: grouped, with its commodity, as the window shows it. */
-export function readable(minor, style) {
+export function readable(minor, given) {
   const negative = minor < 0;
-  const digits = String(Math.abs(minor)).padStart(style.precision + 1, '0');
+  const { digits: plain, style } = exactly(minor, given);
+  const digits = plain.padStart(style.precision + 1, '0');
   const whole = (style.precision ? digits.slice(0, -style.precision) : digits).replace(/\B(?=(\d{3})+(?!\d))/g, style.decimal === ',' ? '.' : ',');
   const fraction = style.precision ? `${style.decimal}${digits.slice(-style.precision)}` : '';
   const number = `${negative ? '-' : ''}${whole}${fraction}`;
@@ -82,7 +122,8 @@ export function readable(minor, style) {
 /**
  * What a person types as a statement balance, in minor units, or null. Grouping and a
  * commodity are allowed; which of `.` and `,` is the decimal mark is the commodity's, unless
- * the number makes it plain (`1.234.567,89`).
+ * the number makes it plain (`1.234.567,89`). Places the commodity does not have are kept as a
+ * fraction of a minor unit: dropping them would call two different balances the same.
  */
 export function parseInput(text, style) {
   let raw = String(text == null ? '' : text).replace(/[^\d.,\-−]/g, '').replace('−', '-');
@@ -97,8 +138,8 @@ export function parseInput(text, style) {
   const parts = raw.split(group).join('').split(decimal);
   if (parts.length > 2) return null;
   const whole = parts[0] || '0';
-  const fraction = (parts[1] || '').slice(0, style.precision).padEnd(style.precision, '0');
-  const minor = Number(`${whole}${fraction}`);
+  const fraction = (parts[1] || '').padEnd(style.precision, '0');
+  const minor = Number(`${whole}${fraction.slice(0, style.precision)}.${fraction.slice(style.precision) || 0}`);
   if (!Number.isFinite(minor)) return null;
   return negative ? -minor : minor;
 }
@@ -141,7 +182,7 @@ function againstLine(transaction, posting, commodity) {
 function siblingAmount(other, commodity) {
   const own = (other.pamount || [])[0];
   if (!own) return '';
-  const style = styleOf(own);
+  const style = exactStyle(own);
   const minor = toMinor(quantityOf(own), style.precision);
   return readable(minor, style.commodity === commodity ? { ...style, commodity: '' } : style);
 }
@@ -152,14 +193,74 @@ function belongs(name, account, inclusive) {
 }
 
 /**
+ * Whether an assertion proves the balance a reconciliation of `account` counts. With
+ * subaccounts that is the balance including theirs, which only `=*` on the account itself says.
+ */
+function provesBalance(name, withSubaccounts, account, inclusive) {
+  return name === account && (!inclusive || Boolean(withSubaccounts));
+}
+
+/** What a commodity is called in an amount as hledger prints it. */
+function commodityIn(text) {
+  const quoted = /"([^"]*)"/.exec(text);
+  return quoted ? quoted[1] : text.replace(/[\d\s.,+-]/g, '');
+}
+
+/**
+ * Where each account stands, from `print -x` as text, which hledger writes several times faster
+ * than JSON: when its balance was last asserted, and what has not been cleared since. The ones
+ * that have waited longest come first. An account is counted the way opening it counts it: with
+ * its subaccounts, in the commodity most of its postings are in.
+ */
+export function standings(text, accounts) {
+  const states = new Map(accounts.map((account) => [account, {
+    account, inclusive: accounts.some((name) => name.startsWith(`${account}:`)), counts: new Map(), asserted: new Map(), open: [],
+  }]));
+  let header = null;
+  for (const line of String(text || '').split('\n')) {
+    if (!/^[ \t]/.test(line)) {
+      header = parseHeader(line);
+      continue;
+    }
+    const parts = header && !line.trim().startsWith(';') ? parsePosting(line) : null;
+    if (!parts || !parts.account) continue;
+    const [, written, sign, asserted] = /^(.*?)(?:\s*(==?\*?)\s*(.*))?$/.exec(parts.amount);
+    const commodity = commodityIn(written.split('@')[0]);
+    const cleared = (parts.mark || header.status.trim()) === '*';
+    for (let name = parts.account; name; name = name.slice(0, Math.max(0, name.lastIndexOf(':')))) {
+      const state = states.get(name);
+      if (!state || (name !== parts.account && !state.inclusive)) continue;
+      state.counts.set(commodity, (state.counts.get(commodity) || 0) + 1);
+      if (sign && provesBalance(parts.account, sign.endsWith('*'), name, state.inclusive)) {
+        // Lines in every commodity are listed together, so an assertion in one passes them all.
+        state.asserted.set(commodityIn(asserted.split('@')[0]), { date: header.date, passed: state.open.length });
+      } else if (!cleared) state.open.push(header.date);
+    }
+  }
+  const out = [];
+  for (const { account, counts, asserted, open } of states.values()) {
+    if (!counts.size) continue;
+    const [commodity] = [...counts].reduce((best, entry) => (entry[1] > best[1] ? entry : best));
+    const proven = asserted.get(commodity) || { date: null, passed: 0 };
+    const waiting = open.slice(proven.passed);
+    out.push({ account, commodity, asserted: proven.date, uncleared: waiting.length, oldest: waiting[0] || null });
+  }
+  const order = (entry) => `${entry.uncleared ? 0 : 1}${entry.asserted || ''}`;
+  return out.sort((left, right) => (order(left) < order(right) ? -1 : order(left) > order(right) ? 1 : left.account < right.account ? -1 : 1));
+}
+
+/**
  * The postings to reconcile, from hledger's `print -O json` of the account.
  *
  * Of the account's commodity (the one most of its postings are in, or `wanted`), every posting
  * after the last balance assertion on it, which is the point already proven and the opening
  * balance. Each posting carries where it is written (file, the transaction's lines, and which
  * of the account's postings in it it is), its own status mark, and what it is against.
+ *
+ * `earlier` is what a previous read of the whole account found, when `transactions` are only
+ * those since its last assertion: how the commodity is written, and what else the account holds.
  */
-export function readPrint(transactions, account, { inclusive = false, wanted = null } = {}) {
+export function readPrint(transactions, account, { inclusive = false, wanted = null, earlier = null } = {}) {
   const found = [];
   const counts = new Map();
   for (const transaction of transactions) {
@@ -180,11 +281,15 @@ export function readPrint(transactions, account, { inclusive = false, wanted = n
     let best = -1;
     for (const [name, count] of counts) if (count > best) { best = count; commodity = name; }
   }
-  const sample = found.flatMap(({ posting }) => posting.pamount || []).find((amount) => amount.acommodity === commodity);
-  const style = styleOf(sample || { acommodity: commodity });
+  const amounts = found.flatMap(({ posting }) => [...(posting.pamount || []), ...(posting.pbalanceassertion ? [posting.pbalanceassertion.baamount] : [])])
+    .filter((amount) => amount && amount.acommodity === commodity);
+  const style = earlier ? { ...earlier.style } : styleOf(amounts[0] || { acommodity: commodity });
+  // As many places as the most exact amount has: one rounded to fewer would leave a balance
+  // that is out by the rounding, and an assertion hledger refuses.
+  style.precision = amounts.reduce((most, amount) => Math.max(most, placesOf(amount)), style.precision);
   // A posting with no commodity (a bare number, or one hledger could not name) is not another
   // commodity worth reporting: naming it would print an empty name in the window's summary.
-  const others = [...counts.keys()].filter((name) => name && name !== commodity).sort();
+  const others = [...new Set([...(earlier ? earlier.others : []), ...counts.keys()])].filter((name) => name && name !== commodity).sort();
 
   const rows = [];
   let start = null;
@@ -196,12 +301,13 @@ export function readPrint(transactions, account, { inclusive = false, wanted = n
     const own = (posting.pamount || [])[0];
     const assertion = posting.pbalanceassertion;
     const asserts = assertion && assertion.baamount && assertion.baamount.acommodity === commodity;
+    const proves = asserts && provesBalance(posting.paccount, assertion.bainclusive, account, inclusive);
     // Only a posting with nothing to say at all is dropped. Dropping the others hid real lines
     // from the person reconciling the statement, who then could not tick them.
     if (!amount && !asserts && !own) continue;
     // How a line in another commodity is written, for the window to show instead of a number
     // in this one. It is never converted: print output has no rate to convert with.
-    const stated = amount || !own || !own.acommodity ? null : styleOf(own);
+    const stated = amount || !own || !own.acommodity ? null : exactStyle(own);
     const positions = transaction.tsourcepos || [];
     const file = String((positions[0] || {}).sourceName || '').replace(/^\/+/, '');
     // A transaction of two postings in one commodity, with no costs, is one whose amounts and
@@ -243,12 +349,14 @@ export function readPrint(transactions, account, { inclusive = false, wanted = n
       other: simple && otherPosting ? otherPosting.paccount : null,
       where: { file, first: (positions[0] || {}).sourceLine || 0, last: (positions[1] || positions[0] || {}).sourceLine || 0, occurrence },
     };
-    if (asserts) {
+    if (proves) {
       // The last assertion seen so far is the opening balance; everything before it is proven.
-      start = { date: row.date, balance: toMinor(quantityOf(assertion.baamount), style.precision), description: row.description };
+      start = { date: row.date, since: transaction.tdate, balance: toMinor(quantityOf(assertion.baamount), style.precision), description: row.description };
       rows.length = 0;
       continue;
     }
+    // An assertion of a subaccount's own balance, with no money moved, is no line of a statement.
+    if (asserts && row.amount === 0) continue;
     rows.push(row);
   }
   return { account, inclusive, commodity, style, others, start, rows };
@@ -361,7 +469,7 @@ export function ordered(data, { edits = {}, inserts = [], moved = {} } = {}) {
   rows.sort((left, right) => (left.date < right.date ? -1 : left.date > right.date ? 1 : left.at - right.at));
   let balance = data.start ? data.start.balance : 0;
   for (const row of rows) {
-    balance = balance == null || row.amount == null ? null : balance + row.amount;
+    balance = balance == null || row.amount == null ? null : settled(balance + row.amount);
     row.balance = balance;
   }
   return rows;
@@ -638,7 +746,7 @@ export function readTransaction(text, account, style, inclusive = false) {
   });
   const amount = !header || values.some((value) => value == null) ? null : values.reduce((sum, value) => sum + value, 0);
   // With every amount written and readable, they must add up to nothing, or hledger refuses it.
-  const off = !blanks.length && readable && balancing.length ? balancing.reduce((sum, posting) => sum + posting.value, 0) : 0;
+  const off = !blanks.length && readable && balancing.length ? settled(balancing.reduce((sum, posting) => sum + posting.value, 0)) : 0;
   return { date: header ? header.date : null, description: header ? header.description : null, against, amount, values, touches: ours.length > 0, header: Boolean(header), off, postings: balancing.length };
 }
 
@@ -702,9 +810,9 @@ export function summarize({ data, ticked, statementDate, statementBalance, edits
   // An edit whose amount cannot be read yet leaves the totals unknown until it is saved.
   const unknown = inRange.filter((row) => row.amount == null).length;
   const tickedTotal = unknown ? null : on.reduce((sum, row) => sum + row.amount, 0);
-  const expected = unknown ? null : opening + tickedTotal;
+  const expected = unknown ? null : settled(opening + tickedTotal);
   const outstanding = inRange.filter((row) => !ticked.has(row.id));
-  const difference = statementBalance == null || expected == null ? null : statementBalance - expected;
+  const difference = statementBalance == null || expected == null ? null : settled(statementBalance - expected);
   const tooEarly = Boolean(data.start && statementDate && statementDate < data.start.date);
   return {
     opening,

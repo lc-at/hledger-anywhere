@@ -87,7 +87,6 @@ const server = createServer(async (request, response) => {
   response.end(page({
     data,
     colors: theme,
-    token: 'preview',
     files: [{ path: 'journal.journal', writable }],
     accounts: [account, 'Expenses:Food', 'Income:Salary'],
     // The same default the plugin uses: today, the date of the statement being reconciled now.

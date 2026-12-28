@@ -136,11 +136,9 @@ export async function serve(dir) {
       response.end(PROBE_MANIFEST_SERVED);
       return;
     }
-    // The module that repository's manifest names, served beside it: `plugins add` never
-    // fetches it, and the loader's `import()` is the only thing that does — resolved
-    // against the manifest's own URL (assets/js/plugins.js `moduleFor`), which lands on
-    // this server's `/round25probe.js`.
-    if (path === PROBE_MODULE) {
+    // The modules that repository's manifests name, served beside it: `plugins add` and
+    // `plugins reload` take a copy of them, and refuse a repository with one missing.
+    if (path === PROBE_MODULE || path === PROBE_MODULE_RENAMED) {
       response.writeHead(200, { 'content-type': TYPES['.js'] });
       response.end(PROBE_MODULE_TEXT);
       return;
@@ -301,6 +299,7 @@ let PROBE_MANIFEST_SERVED = PROBE_MANIFEST;
  * the loader (assets/js/plugins.js `moduleFor`), which is what puts it on this server.
  */
 const PROBE_MODULE = '/round25probe.js';
+const PROBE_MODULE_RENAMED = '/round26reload.js';
 
 /**
  * What `serve` answers for `PROBE_MODULE`, and the only copy of the module's text: a
@@ -1546,8 +1545,8 @@ async function pluginsAndScreenreader({ tab }) {
     if (!lines.includes('/plugins/plugins.json  bundled')) {
       throw new Error('the bundled repository is not listed as bundled');
     }
-    if (!lines.includes('plugins reload reads them again; plugins remove <url> forgets one.')) {
-      throw new Error('the listing does not say how to read the repositories again');
+    if (!lines.includes('plugins update says what has changed in them; plugins remove <url> forgets one.')) {
+      throw new Error('the listing does not say how to see what changed in the repositories');
     }
   });
 
@@ -1682,9 +1681,8 @@ async function addAndForgetARepository({ tab }) {
  * are untouched.
  */
 async function reloadAfterTheManifestChanged({ tab }) {
-  // `plugins reload` (app.rs `reload_plugins`) forgets every remembered repository, runs
-  // `loader::reset` so a module added since is imported when it runs, and reads each
-  // manifest again through `install_repository`. What only a browser can show is the
+  // `plugins reload` (app.rs `reload_plugins`) takes every remembered repository as it is
+  // now, in place of the copy it ran from. What only a browser can show is the
   // fetch reaching this run's server a second time and the listing turning over: the
   // plugin renamed and its summary rewritten, with the stale one gone rather than left
   // beside the new one. `cargo test` holds the registry's half of that
@@ -1729,11 +1727,8 @@ async function reloadAfterTheManifestChanged({ tab }) {
     PROBE_MANIFEST_SERVED = PROBE_MANIFEST_RENAMED;
     await tab.type('plugins reload');
     await tab.enter();
-    // `reload_plugins` prints no line of its own when every repository reads: `submit`
-    // has already ended the typed line, and `settle` is what draws the prompt back under
-    // it. The prompt returning is therefore all the reload itself says, and it cannot be
-    // there before the reload finishes, because the typed line is what the screen ends
-    // with until then.
+    // What changed is said first, and the prompt comes back under it.
+    await tab.until(`(${READ_TERMINAL}).text.includes('Took the new version of')`, 'the reload to say what it took');
     await tab.until(`(${READ_TERMINAL}).text.trimEnd().endsWith('»')`, 'the prompt to come back after the reload');
   });
 

@@ -17,7 +17,7 @@
  * the clock, the timeline under the chart, and the keys.
  */
 
-import { counted, format, palette, percent, seriesTotal, shape, trimmed } from './chart-data.js';
+import { counted, format, palette, percent, seriesTotal, shape, trimmed, sideOf } from './chart-data.js';
 import { flows, foldFlows, frameHeight, headlineFor, leafTotal, tableFor, treeAt } from './chart-d3.js';
 
 /** How long a step from one period to the next takes, and how long each period is held. */
@@ -61,7 +61,7 @@ export function periodOf(report, position) {
     periods: [report.periods[Math.max(0, Math.min(report.periods.length - 1, at))]],
     series: report.series.map((entry) => {
       const sample = entry.amounts[0] || {};
-      return { label: entry.label, amounts: [{ value: valueAt(entry.amounts, position), prefix: sample.prefix || '', suffix: sample.suffix || '', raw: 'x' }] };
+      return { label: entry.label, side: sideOf(entry), amounts: [{ value: valueAt(entry.amounts, position), prefix: sample.prefix || '', suffix: sample.suffix || '', raw: 'x' }] };
     }),
     unit: report.unit,
     others: report.others,
@@ -127,7 +127,7 @@ export function timeline(kind, given, options = {}, colors) {
 
   if (kind === 'sankey') {
     // One order for every frame, from the whole range, and the same twelve categories kept.
-    const whole = flows({ ...shaped, periods: ['all'], series: shaped.series.map((entry) => ({ label: entry.label, amounts: [{ value: seriesTotal(entry).value }] })) });
+    const whole = flows({ ...shaped, periods: ['all'], series: shaped.series.map((entry) => ({ label: entry.label, side: sideOf(entry), amounts: [{ value: seriesTotal(entry).value }] })) });
     const order = { sources: whole.sources.map((node) => node.account), sinks: whole.sinks.map((node) => node.account) };
     const top = options.top || 12;
     const at = (position) => foldFlows(flows(periodOf(shaped, position), order), top);

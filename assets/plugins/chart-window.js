@@ -29,7 +29,7 @@
  */
 
 import { chosen, chosenSeries, counted, format, leftOut, palette, percent, periodTotal, seriesTotal, shape, trimmed } from './chart-data.js';
-import { escape, isLight } from './window-kit.js';
+import { connection, escape, isLight } from './window-kit.js';
 import { axesFor, axisOf, foldFlows, frameHeight, frameWidth, headlineFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
 import { MORE, SHAPED, renderMore, viewMore } from './chart-more.js';
 import { player, timeline } from './chart-play.js';
@@ -65,7 +65,10 @@ export function headline(report, type) {
   const first = report.periods[0];
   const last = report.periods[report.periods.length - 1];
   const dropped = report.dropped ? `; ${counted(report.dropped, 'empty period')} at the ends not drawn` : '';
-  return `${report.periods.length} periods, ${first} to ${last}${dropped}`;
+  const before = !report.before ? '' : report.before.empty
+    ? `; nothing from ${report.before.from} to ${report.before.to} to compare with`
+    : `; dashed is ${report.before.periods[0] || report.before.from} to ${report.before.periods[report.before.periods.length - 1] || report.before.to}`;
+  return `${report.periods.length} periods, ${first} to ${last}${before}${dropped}`;
 }
 
 /**
@@ -115,9 +118,12 @@ export function modelFor({ report, colors, title, kind, options = {} }) {
   }
 
   // A heatmap has a row per account and room for many; a stream or a stack has a band each.
-  const fits = { heatmap: 24, stacked: 8, stream: 10, bump: 8 }[type] || 7;
+  // Each account compared with itself is two lines, so fewer of them stay readable.
+  const fits = { heatmap: 24, stacked: 8, stream: 10, bump: 8 }[type] || (report.before ? 4 : 7);
   const series = chosenSeries(shaped, options, fits);
   const colours = palette(colors, series.length);
+  const summed = options.total && series.length > 1 && (type === 'line' || type === 'columns');
+  const values = (amounts) => amounts.map((amount) => (amount ? amount.value : 0));
   return {
     type,
     title,
@@ -126,12 +132,25 @@ export function modelFor({ report, colors, title, kind, options = {} }) {
     drillable: true,
     periods: report.periods,
     fill: type === 'line' && series.length === 1,
-    series: series.map((entry, index) => ({
-      label: entry.label,
-      values: entry.amounts.map((amount) => (amount ? amount.value : 0)),
-      colour: colours[index],
-      other: Boolean(entry.other),
-    })),
+    before: report.before,
+    series: [
+      ...series.map((entry, index) => ({
+        label: entry.label,
+        values: values(entry.amounts),
+        ...(entry.before ? { before: values(entry.before) } : {}),
+        colour: colours[index],
+        other: Boolean(entry.other),
+      })),
+      // Of every account in the report, whether it has a line of its own or not.
+      ...(summed ? [{
+        label: 'total',
+        values: report.periods.map((_, at) => shaped.series.reduce((sum, entry) => sum + entry.amounts[at].value, 0)),
+        ...(report.before ? { before: report.periods.map((_, at) => shaped.series.reduce((sum, entry) => sum + entry.before[at].value, 0)) } : {}),
+        colour: colors.foreground,
+        other: true,
+        total: true,
+      }] : []),
+    ],
   };
 }
 
@@ -244,21 +263,15 @@ export function alsoLine(related = []) {
     .join(' · ')}`;
 }
 
-export function page({ report, colors, title, command, token, kind, options = {}, args = '', related = [], module, scripts = [] }) {
-  const view = viewOf({ report, colors, title, kind, options });
-  const data = JSON.stringify({ report, colors, token, kind, options, title, command, args, related })
-    .replace(/</g, '\\u003c');
-  const dark = !isLight(colors.background);
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title>
-<style>
-  :root { color-scheme: ${dark ? 'dark' : 'light'}; }
+/** The page's CSS, apart from the page so a window can take a new theme without a new page. */
+export function styles(colors, height) {
+  return `  :root { color-scheme: ${isLight(colors.background) ? 'light' : 'dark'}; }
   body { margin:0; background:${colors.background}; color:${colors.foreground};
     font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif; }
   main { max-width:960px; margin:0 auto; padding:24px 24px 40px; }
   h1 { font-size:18px; font-weight:600; margin:0 0 2px; }
   .sub { color:${colors.dim}; margin:0 0 14px; }
-  .frame { position:relative; height:${view.height}px;
+  .frame { position:relative; height:${height}px;
     /* Every gesture inside the chart is the chart's: the edge resize, an axis drag, the
        wheel and the pinch. The rest of the page still scrolls under a finger. */
     touch-action:none; }
@@ -304,7 +317,17 @@ export function page({ report, colors, title, command, token, kind, options = {}
   .timeline .labels span { position:absolute; top:5px; transform:translateX(-50%); white-space:nowrap; }
   .timeline .labels span:first-child { transform:none; }
   .timeline .labels span:last-child { transform:translateX(-100%); }
-</style></head>
+`;
+}
+
+export function page({ report, colors, title, command, kind, options = {}, args = '', related = [], module, scripts = [] }) {
+  const view = viewOf({ report, colors, title, kind, options });
+  const data = JSON.stringify({ report, colors, kind, options, title, command, args, related })
+    .replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title>
+<style id="style">
+${styles(colors, view.height)}</style></head>
 <body>
 <main>
   <a href="#" class="back" id="back" hidden></a>
@@ -334,11 +357,12 @@ export function tableView(report) {
   const unit = report.unit || { prefix: '', suffix: '' };
   const money = (amount) => format(amount.prefix || amount.suffix ? amount : { ...amount, ...unit });
   const head = many
-    ? '<tr><th>Period</th><th class="n">Total</th></tr>'
+    ? `<tr><th>Period</th><th class="n">Total</th>${report.before ? '<th class="n">The period before</th>' : ''}</tr>`
     : '<tr><th>Account</th><th class="n">Balance</th></tr>';
   const rows = many
     ? report.periods
-      .map((period, index) => `<tr><td>${escape(period)}</td><td class="n">${escape(money(periodTotal(report, index)))}</td></tr>`)
+      .map((period, index) => `<tr><td>${escape(period)}</td><td class="n">${escape(money(periodTotal(report, index)))}</td>${report.before
+        ? `<td class="n">${escape(money(periodTotal(report, index, 'before')))}</td>` : ''}</tr>`)
       .join('')
     : report.series
       .map((series) => `<tr><td>${escape(series.label)}</td><td class="n">${escape(money(seriesTotal(series)))}</td></tr>`)
@@ -403,6 +427,7 @@ export function mount(root = document) {
     view = previous.view;
     draw();
     showBack();
+    renew();
   }
 
   /** Go back as the history does, so the two never disagree; without a history, directly. */
@@ -419,13 +444,33 @@ export function mount(root = document) {
     event.preventDefault();
     back();
   });
-  const tip = tooltip(holder, data.colors);
+  let tip = tooltip(holder, data.colors);
   let view = { hidden: new Set() };
   // What `contain` grew the frame to for the picture it measured: none until one has been,
   // and none again for a new picture, which has not been measured yet.
   let grown = null;
   let controls = {};
   let busy = false;
+  // How many times the journal has changed under this window, and as of which the chart shown
+  // was read: one that is behind is read again as soon as it can be seen.
+  let changes = 0;
+  state.asOf = 0;
+
+  /** Ask the plugin on the other side of this window for a chart, or say why there is none. */
+  async function requery(args) {
+    const link = connection();
+    if (!link) {
+      show(warn, 'This window has lost touch with the app. Run the command again.');
+      return null;
+    }
+    const asOf = changes;
+    try {
+      return { ...await link.requery(args), asOf };
+    } catch (error) {
+      show(warn, error && error.message ? error.message : String(error));
+      return null;
+    }
+  }
 
   // Ask the plugin for another chart, by the line that would ask for it in the terminal, and
   // keep the one being left so Escape can come back to it.
@@ -434,9 +479,12 @@ export function mount(root = document) {
     busy = true;
     tip.hide();
     show(warn, `Reading chart ${args}…`);
-    const answer = await requery(data.token, args);
+    const answer = await requery(args);
     busy = false;
-    if (!answer) return;
+    if (!answer) {
+      renew();
+      return;
+    }
     stack.push({ state: { ...state }, view });
     Object.assign(state, answer, { options: answer.options || {}, related: answer.related || [] });
     view = { hidden: new Set() };
@@ -448,6 +496,40 @@ export function mount(root = document) {
     }
     draw();
     showBack();
+    renew();
+  }
+
+  /**
+   * Read the chart shown again if the journal has changed since, keeping what the person did to
+   * it: the zoom, the scales, the series they hid. A journal that is in the middle of being
+   * edited may not be readable; the picture stays as it was, and says so.
+   */
+  async function renew() {
+    if (busy || state.asOf === changes || document.visibilityState === 'hidden') return;
+    busy = true;
+    const answer = await requery(state.args);
+    busy = false;
+    if (answer) {
+      const same = JSON.stringify(answer.report) === JSON.stringify(state.report);
+      Object.assign(state, answer, { options: answer.options || {}, related: answer.related || [] });
+      if (same) show(warn, '');
+      else draw();
+      // It may have changed again meanwhile.
+      renew();
+    } else {
+      state.asOf = changes;
+      warn.textContent = `Not up to date: ${warn.textContent}`;
+    }
+  }
+
+  /** Put the window in another theme's colours, as it stands. */
+  function recolour(colors) {
+    for (const entry of [state, ...stack.map((previous) => previous.state)]) entry.colors = colors;
+    root.getElementById('style').textContent = styles(colors, holder.getBoundingClientRect().height);
+    tip.remove();
+    tip = tooltip(holder, colors);
+    hooks.tip = tip;
+    draw();
   }
 
   const hooks = {
@@ -745,6 +827,16 @@ export function mount(root = document) {
     paint();
   });
 
+  const link = connection();
+  if (link) {
+    link.on('files', () => {
+      changes += 1;
+      renew();
+    });
+    link.on('theme', recolour);
+    document.addEventListener('visibilitychange', renew);
+  }
+
   draw();
 }
 
@@ -752,20 +844,4 @@ function show(element, message) {
   if (!element) return;
   element.textContent = message || '';
   element.hidden = !message;
-}
-
-/** Ask the plugin on the other side of this window to chart an account on its own. */
-async function requery(token, account) {
-  const bridges = window.opener && window.opener.__chartBridges;
-  const bridge = bridges && bridges[token];
-  if (!bridge) {
-    show(document.getElementById('warn'), 'This window has lost touch with the app. Run the command again.');
-    return null;
-  }
-  try {
-    return await bridge.requery(account);
-  } catch (error) {
-    show(document.getElementById('warn'), error && error.message ? error.message : String(error));
-    return null;
-  }
 }

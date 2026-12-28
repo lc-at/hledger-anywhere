@@ -77,12 +77,85 @@ fn describe(error: &JsValue) -> String {
         .unwrap_or_else(|| "the plugin loader failed".to_string())
 }
 
+/// The manifest of a repository that is part of the app, which runs from where it is.
 /// The text is returned, not trusted: the caller parses it.
 pub async fn fetch(url: &str) -> Result<String, String> {
     let result = call("fetchManifest", &[JsValue::from_str(url)]).await?;
     match field(&result, "text") {
         Some(text) => Ok(text),
         None => Err(field(&result, "error").unwrap_or_else(|| format!("could not fetch {url}"))),
+    }
+}
+
+/// A repository as it is now, fetched but not kept and not run.
+pub struct Look {
+    pub text: String,
+    /// Whether there was a copy to compare with.
+    pub known: bool,
+    /// The files that differ from that copy.
+    pub changed: Vec<String>,
+}
+
+pub async fn look(url: &str) -> Result<Look, String> {
+    let result = call("look", &[JsValue::from_str(url)]).await?;
+    let Some(text) = field(&result, "text") else {
+        return Err(field(&result, "error").unwrap_or_else(|| format!("could not fetch {url}")));
+    };
+    let get = |name: &str| Reflect::get(&result, &JsValue::from_str(name)).ok();
+    Ok(Look {
+        text,
+        known: get("known").is_some_and(|known| known.is_truthy()),
+        changed: get("changed")
+            .filter(js_sys::Array::is_array)
+            .map(|names| {
+                js_sys::Array::from(&names)
+                    .iter()
+                    .filter_map(|name| name.as_string())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// Make what [`look`] fetched the copy this repository runs from.
+pub async fn keep(url: &str) -> Result<(), String> {
+    let result = call("keep", &[JsValue::from_str(url)]).await?;
+    field(&result, "error").map_or(Ok(()), Err)
+}
+
+/// The manifest of the copy taken earlier, if there is one.
+pub async fn kept(url: &str) -> Result<Option<String>, String> {
+    Ok(field(&call("kept", &[JsValue::from_str(url)]).await?, "text"))
+}
+
+pub async fn forget(url: &str) {
+    let _ = call("forget", &[JsValue::from_str(url)]).await;
+}
+
+pub async fn prune() {
+    let _ = call("prune", &[]).await;
+}
+
+/// Tell every plugin that listens that something changed: `files` or `theme`.
+pub fn emit(event: &str) {
+    send("emit", &[JsValue::from_str(event)]);
+}
+
+/// Give the prompt back from a plugin that is still running.
+pub fn stop() {
+    send("stop", &[]);
+}
+
+/// Call the loader if it is there. Before it is, no plugin has run, so nothing is listening.
+fn send(name: &str, arguments: &[JsValue]) {
+    let Some(plugins) = plugins_if_ready() else {
+        return;
+    };
+    let function = Reflect::get(&plugins, &JsValue::from_str(name))
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok());
+    if let Some(function) = function {
+        let _ = function.apply(&plugins, &js_sys::Array::from_iter(arguments.iter().cloned()));
     }
 }
 
@@ -112,10 +185,6 @@ pub async fn run(
         Some(error) => Err(error),
         None => Ok(()),
     }
-}
-
-pub async fn reset() -> Result<(), String> {
-    call("reset", &[]).await.map(|_| ())
 }
 
 pub fn empty_object() -> Object {

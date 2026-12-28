@@ -50,6 +50,7 @@ pub enum Effect {
     PluginsAdd(String),
     PluginsRemove(String),
     PluginsReload,
+    PluginsUpdate(Option<String>),
     ScreenReader(bool),
     FontSize(u32),
     /// `find`, `/text`: the term to search the scrollback for, empty when the
@@ -215,6 +216,12 @@ pub fn decide(view: &View<'_>, line: &str) -> Vec<Effect> {
                     }
                 }
                 "reload" => effects.push(Effect::PluginsReload),
+                "update" if rest.trim().is_empty() => effects.push(Effect::PluginsUpdate(None)),
+                "update" => {
+                    if let Some(url) = one(&mut effects, &rest) {
+                        effects.push(Effect::PluginsUpdate(Some(url)));
+                    }
+                }
                 other => effects.push(Effect::Print(terminal::plugin_usage(other))),
             }
         }
@@ -703,6 +710,15 @@ mod tests {
     #[test]
     fn plugins_reload_reads_every_repository_again() {
         assert_eq!(decide("plugins reload"), [Effect::PluginsReload]);
+    }
+
+    #[test]
+    fn plugins_update_asks_what_changed_and_takes_only_a_named_one() {
+        assert_eq!(decide("plugins update"), [Effect::PluginsUpdate(None)]);
+        assert_eq!(
+            decide("plugins update ./charts.json"),
+            [Effect::PluginsUpdate(Some("./charts.json".to_string()))]
+        );
     }
 
     #[test]
