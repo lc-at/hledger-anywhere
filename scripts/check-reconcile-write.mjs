@@ -1234,6 +1234,37 @@ async function sameTransactionCase() {
   }
 }
 
+/** Marks, a rewrite, a new transaction and a new order in a CRLF file, but for one LF line. */
+async function lineEndingsCase() {
+  const ctx = await busyWindow('line-endings');
+  try {
+    const window = windowOn(ctx);
+    // Another program saves it with CRLF: hledger reads it as before, and so does the window.
+    const crlf = (text) => text.replace(/\n/g, '\r\n').replace('\r\n', '\n');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await writeFile(ctx.path, crlf(await readFile(ctx.path, 'utf8')));
+    const lineFeeds = async () => {
+      const text = await readFile(ctx.path, 'utf8');
+      return `${text.indexOf('\n')}, ${(text.match(/(?<!\r)\n/g) || []).length} bare, ${/\r(?!\n)/.test(text)}`;
+    };
+    const before = await lineFeeds();
+    const first = window.row('First');
+    for (const [label, change, wrote] of [
+      ['a tick', () => ({ kind: 'tick', changes: [{ id: first.id, on: true }] }), /^ +\* /m],
+      ['a longer edit', () => ({ kind: 'edit', id: window.row('Second').id, text: '2026-01-05 Second\n    ; noted\n    expenses:food  20.00 IDR\n    assets:bank' }), /; noted\r\n/],
+      ['a new transaction', () => ({ kind: 'insert', text: '2026-01-07 New\n    expenses:food  1.00 IDR\n    assets:bank' }), /2026-01-07 .*New\r\n/],
+    ]) {
+      const answer = await window.send(change());
+      const text = await readFile(ctx.path, 'utf8');
+      check(!answer.error && wrote.test(text) && (await lineFeeds()) === before, `line endings: ${label} is written and every line keeps its own`, JSON.stringify(answer.error || text));
+    }
+  } catch (error) {
+    check(false, 'line endings: the case ran', error && error.stack ? error.stack.split('\n').slice(0, 3).join(' | ') : String(error));
+  } finally {
+    await ctx.close();
+  }
+}
+
 /** A change hledger refuses after it is written: the file comes back byte for byte, said so. */
 async function immediateRollbackCase() {
   const ctx = await busyWindow('immediate-rollback');
@@ -1405,6 +1436,7 @@ async function main() {
   if (!wanted.length || wanted.includes('sequence')) await sequenceCase();
   if (!wanted.length || wanted.includes('outside')) await outsideCase();
   if (!wanted.length || wanted.includes('same')) await sameTransactionCase();
+  if (!wanted.length || wanted.includes('lineendings')) await lineEndingsCase();
   if (!wanted.length || wanted.includes('immediaterollback')) await immediateRollbackCase();
   if (!wanted.length || wanted.includes('immediatefinish')) await immediateFinishCase();
   if (!wanted.length || wanted.includes('file')) await fileCase();

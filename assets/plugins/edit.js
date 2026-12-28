@@ -8,6 +8,7 @@
  *     host.files()              the loaded files, as [{path, writable, main}]
  *     host.read(path)           one file's contents, or null
  *     host.save(path, contents) write it back; resolves {ok} or {error}
+ *     host.refresh()            read the folder again, so a stale window can tell
  *     host.window(title)        a window, filled in later
  *     host.colors()             the theme colours, so the window matches
  *     host.say(text)            a line in the terminal
@@ -53,12 +54,31 @@ export default {
       return;
     }
 
+    // What the window's text started from. `host.save` refuses a file that moved since the
+    // app last read it, but the app reads the folder again before every command, so by then
+    // it has taken an outside edit in and only this window is still behind.
+    let base = contents;
+    const write = async (text) => {
+      await host.refresh();
+      if (host.read(chosen.path) !== base) {
+        throw new Error(
+          `${chosen.path} changed outside this window since it was opened, so it was not saved. ` +
+            'What you typed is still here: copy what you need, then run edit again for the file as it is now.',
+        );
+      }
+      const answer = await host.save(chosen.path, text);
+      if (answer && answer.error) throw new Error(answer.error);
+      base = text;
+      return true;
+    };
+    // One at a time: a second Ctrl+S would find the first one's text and call it outside.
+    let queue = Promise.resolve();
     // The window writes back through the plugin, which is the side that can reach the disk.
     const token = bridge('__editBridges', 'edit', {
-      async save(text) {
-        const answer = await host.save(chosen.path, text);
-        if (answer && answer.error) throw new Error(answer.error);
-        return true;
+      save(text) {
+        const next = queue.then(() => write(text));
+        queue = next.catch(() => {});
+        return next;
       },
     });
     view.write(

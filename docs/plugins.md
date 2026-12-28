@@ -134,7 +134,9 @@ failure for no data.
 `host.read` and `host.save` are how a plugin edits a journal. They only touch files the
 visitor granted write access to with `open`: everything else is read-only, and a save to
 a read-only path reports an error rather than writing somewhere the app has no handle
-for.
+for. `host.save` compares the disk with what the *app* last read, and the app reads the folder
+again before every command, so a window that holds text for a while has to check
+`host.read(path)` is still what it started from before it saves. `edit.js` does.
 
 Four things worth knowing:
 

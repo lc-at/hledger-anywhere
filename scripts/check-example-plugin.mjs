@@ -1594,6 +1594,22 @@ const CONTENTS = { 'hledger.journal': '2024-01-01 opening\n', 'uploaded.journal'
 }
 
 {
+  const contents = { ...CONTENTS };
+  const { host, last } = editHost({ files: FILES, contents, save: async (path, text) => { contents[path] = text; return { ok: true }; } });
+  await Edit.run('', host);
+  const link = globalThis.__editBridges[/"token":"([^"]+)"/.exec(last())[1]];
+  await Promise.all([link.save('one\n'), link.save('two\n')]);
+  await link.save('three\n');
+  check('saving again from the same window is not an outside edit', contents['hledger.journal'] === 'three\n', contents['hledger.journal']);
+
+  contents['hledger.journal'] = 'written by vim\n';
+  let refused = '';
+  await link.save('stale\n').catch((error) => { refused = error.message; });
+  check('a window behind the file does not write over what changed it',
+    contents['hledger.journal'] === 'written by vim\n' && /changed outside this window/.test(refused), refused);
+}
+
+{
   const { host, log } = editHost({ files: FILES, contents: CONTENTS });
   await Edit.run('missing.journal', host);
   check('a file that is not loaded is named, with the ones that are',

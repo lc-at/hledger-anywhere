@@ -19,7 +19,7 @@
  */
 
 import { page } from './reconcile-window.js';
-import { carry, fillCommodityIn, inferStyle, markConflicts, moveAccount, moveRefusal, neighbour, ordered, parseHeader, parsePosting, plan, readPrint, readTransaction, readable, styleOf, summarize, textOf, toMinor, quantityOf } from './reconcile-data.js';
+import { carry, cutLines, fillCommodityIn, inferStyle, joinLines, markConflicts, moveAccount, moveRefusal, neighbour, ordered, parseHeader, parsePosting, plan, readPrint, readTransaction, readable, styleOf, summarize, textOf, toMinor, quantityOf } from './reconcile-data.js';
 import { quote, tokenize } from './chart-args.js';
 import { beside, bridge, colorsOf, shell } from './window-kit.js';
 
@@ -436,7 +436,9 @@ export default {
           if (now !== request.before) return { refused: `${path} changed outside this window since this editor opened, so it was not written. What you typed is still here; Reload from disk takes the file as it is now.`, conflict: true };
           // A bare number typed into one of this account's transactions is its commodity, here
           // as in a transaction edited on its own, so hledger reads what the window showed.
-          const after = fillCommodityIn(String(request.after == null ? '' : request.after), now, data.account, data.style, data.inclusive);
+          const typed = cutLines(request.after == null ? '' : request.after);
+          const filled = fillCommodityIn(typed.lines.join('\n'), cutLines(now).lines.join('\n'), data.account, data.style, data.inclusive);
+          const after = joinLines(filled.split('\n'), typed.breaks);
           const a = now.split('\n');
           const b = after.split('\n');
           let start = 0;

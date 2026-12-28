@@ -254,6 +254,29 @@ export function readPrint(transactions, account, { inclusive = false, wanted = n
   return { account, inclusive, commodity, style, others, start, rows };
 }
 
+/**
+ * A file's lines without their line breaks, and each line's own break beside it.
+ *
+ * hledger reads CRLF and LF alike, and a journal can hold both, so what a change does not
+ * touch has to keep the break it had.
+ */
+export function cutLines(text) {
+  const lines = String(text).split('\n');
+  const breaks = lines.map((line, at) => (at === lines.length - 1 ? '' : line.endsWith('\r') ? '\r\n' : '\n'));
+  return { lines: lines.map((line, at) => (breaks[at] === '\r\n' ? line.slice(0, -1) : line)), breaks };
+}
+
+/** The break most of a file's lines end with, for the lines added to it. */
+function usualBreak(breaks) {
+  return breaks.filter((end) => end === '\r\n').length > breaks.length / 2 ? '\r\n' : '\n';
+}
+
+/** Put lines back together with their breaks. */
+export function joinLines(lines, breaks) {
+  const usual = usualBreak(breaks);
+  return lines.map((line, at) => (at === lines.length - 1 ? line : `${line}${breaks[at] || usual}`)).join('');
+}
+
 // Cutting a row's text splits the file it comes from, and one read cuts every row's text from
 // the same one or two files: splitting a large journal per row would cost more than every run
 // of hledger the window makes. So the last few are kept split; past four the whole cache goes.
@@ -268,7 +291,7 @@ const split = new Map();
 export function textOf(row, fileText) {
   if (!split.has(fileText)) {
     if (split.size >= 4) split.clear();
-    split.set(fileText, fileText.split('\n'));
+    split.set(fileText, cutLines(fileText).lines);
   }
   const lines = split.get(fileText);
   return lines.slice(row.where.first - 1, Math.max(row.where.last - 1, row.where.first)).join('\n').replace(/\s+$/, '');
@@ -908,7 +931,7 @@ export function plan({ data, texts, ticked, finish = null, edits = {}, inserts =
   const fileOf = (path) => {
     if (!files.has(path)) {
       if (texts[path] == null) return null;
-      files.set(path, { path, before: texts[path], lines: texts[path].split('\n'), changes: [], blocks: [], appended: '', inserted: [] });
+      files.set(path, { path, before: texts[path], ...cutLines(texts[path]), changes: [], blocks: [], appended: '', inserted: [] });
     }
     return files.get(path);
   };
@@ -1086,6 +1109,8 @@ export function plan({ data, texts, ticked, finish = null, edits = {}, inserts =
     if (!file.changes.length && !file.appended && !file.inserted.length && !file.blocks.length) continue;
     // Replaced and inserted blocks last, from the bottom up, so every line number still holds.
     const lines = [...file.lines];
+    const breaks = [...file.breaks];
+    const usual = usualBreak(breaks);
     const edits = [
       ...file.blocks.map((entry, at) => ({ index: entry.index, count: entry.count, lines: entry.lines, at })),
       ...file.inserted.map((entry, at) => ({ index: entry.index, count: 0, lines: entry.side === 'before' ? [...entry.text.trimEnd().split('\n'), ''] : ['', ...entry.text.trimEnd().split('\n')], at: 1000 + at })),
@@ -1095,9 +1120,10 @@ export function plan({ data, texts, ticked, finish = null, edits = {}, inserts =
       // A deleted transaction takes one of the blank lines around it, so no double gap is left.
       if (!entry.lines.length && lines[entry.index + count] === '' && (entry.index === 0 || lines[entry.index - 1] === '')) count += 1;
       lines.splice(entry.index, count, ...entry.lines);
+      breaks.splice(entry.index, count, ...entry.lines.map(() => usual));
     }
-    let after = lines.join('\n');
-    if (file.appended) after = `${after}${after.endsWith('\n') ? '' : '\n'}\n${file.appended}`;
+    let after = joinLines(lines, breaks);
+    if (file.appended) after = `${after}${after.endsWith('\n') ? '' : usual}${usual}${file.appended.replace(/\n/g, usual)}`;
     out.push({
       path: file.path, before: file.before, after, changes: file.changes, appended: file.appended,
       inserted: file.inserted.map(({ line, side, text }) => ({ line, side, text })),

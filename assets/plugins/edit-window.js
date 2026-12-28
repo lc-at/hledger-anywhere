@@ -101,9 +101,11 @@ export function mount(root = document) {
     }
     try {
       show(status, 'Saving…');
-      await bridge.save(editor.getValue());
-      dirty = false;
-      show(status, 'Saved');
+      const text = editor.getValue();
+      await bridge.save(text);
+      // Typing goes on while the write is under way, and that part is not saved.
+      dirty = editor.getValue() !== text;
+      show(status, dirty ? 'Unsaved changes' : 'Saved');
       show(warn, '');
     } catch (error) {
       show(status, '');
