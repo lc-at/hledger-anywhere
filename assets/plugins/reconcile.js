@@ -723,7 +723,7 @@ async function openAccount(host, view, showing, account, line = null) {
         if (!queries.length) return { candidates: [], error: 'Give an amount, or some words from the description, to look for.' };
         const found = [];
         try {
-          for (const command of queries) found.push(...JSON.parse((await host.hledger(command)) || '[]'));
+          for (const command of queries) for (const entry of JSON.parse((await host.hledger(command)) || '[]')) found.push(entry);
         } catch (error) {
           return { candidates: [], error: why(error) };
         }

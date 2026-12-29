@@ -63,8 +63,8 @@ function styles(colors) {
 
   .issues { display:grid; gap:6px; margin:0 0 14px; }
   .issues:not(:has(p)) { display:none; }
-  .issues p { font-size:13px; padding:6px 12px; border-left:3px solid var(--edge); background:var(--soft); border-radius:6px; margin:0 0 4px; overflow-wrap:anywhere; }
-  .hints p { border-left-color:var(--accent); }
+  .issues p { font-size:13px; padding:6px 12px; background:var(--soft); border-radius:6px; margin:0 0 4px; overflow-wrap:anywhere; }
+  .hints p { background:var(--glow); }
   .hints p[data-id] { cursor:pointer; }
   .hints p[data-id]:hover { background:var(--raised); }
   .issues button { margin-left:8px; padding:0 9px; font-size:12px; }
@@ -189,7 +189,7 @@ ${FINDER_STYLES}
   .preview .del { color:var(--dim); text-decoration:line-through; }
   .preview .add { color:var(--good); }
   .preview .marks { color:var(--dim); }
-  .preview .conflicts p { border-left:3px solid var(--accent); padding-left:10px; }
+  .preview .conflicts { margin-top:12px; padding:6px 12px; border-radius:8px; background:var(--glow); }
   .preview .tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:14px; }
 
   #status button { margin-left:10px; padding:0 9px; font-size:12px; }
@@ -1592,7 +1592,7 @@ ${candidate.postings.map((posting) => `<div class="posting"><span>${escape(posti
     // the typed balance itself, presented as though the line were out by exactly that much.
     const point = value == null || !row || row.balance == null ? null : value - row.balance;
     cell.textContent = point == null ? '' : point === 0 ? '✓' : money(point);
-    cell.className = `n delta ${point == null ? '' : point === 0 ? 'ok' : 'off'}`;
+    cell.className = `n delta line ${point == null ? '' : point === 0 ? 'ok' : 'off'}`;
     hidePreview();
     drawSums();
   });

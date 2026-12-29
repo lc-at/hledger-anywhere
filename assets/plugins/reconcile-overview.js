@@ -24,7 +24,7 @@ function styles(colors) {
   #rows button:focus-visible { outline:none; }
   #rows tr:hover td { background:var(--soft); }
   #rows tr:focus-within td { background:var(--glow); }
-  #rows tr:focus-within td:first-child { box-shadow:inset 3px 0 0 var(--accent); }
+  #rows tr:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:-2px; }
   #rows td.n { font-weight:650; color:var(--accent); }
   .ago { color:var(--dim); margin-left:6px; }
   tr.done td, tr.done button, #rows tr.done td.n { color:var(--dim); font-weight:400; }

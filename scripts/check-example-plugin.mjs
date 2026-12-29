@@ -39,7 +39,7 @@ import { OPTIONS, TYPES, closestType, command, drill, earlier, line, matchField,
 import { accountTypes, amountsIn, chosen, inOneCommodity, leftOut, shape, sideOf, trimmed, withBefore } from '../assets/plugins/chart-data.js';
 import { beeswarm, bins, budgetView, cashflowOf, categoryOf, edge, intensity, ranks, readBudget, transactionsOf, viewMore } from '../assets/plugins/chart-more.js';
 import { HOLD, MOVE, ease, periodOf, positionAt, timeline } from '../assets/plugins/chart-play.js';
-import { cardColour, cascade, groupsOf, leafTotal, nestTree, readTreeSeries, treeAt } from '../assets/plugins/chart-d3.js';
+import { gathered, cardColour, cascade, groupsOf, leafTotal, nestTree, readTreeSeries, treeAt } from '../assets/plugins/chart-d3.js';
 import Edit from '../assets/plugins/edit.js';
 import Reconcile, { fileFor, findQueries, fingerprint, parseLine, rankCandidates, resolveAccount, resolveTarget } from '../assets/plugins/reconcile.js';
 import { assertionText, carry, checkpoints, rescale, snapshot, standings, fillCommodity, fillCommodityIn, markConflicts, moveAccount, neighbour, placement, setMarks, formatHeader, formatPosting, hints, inferStyle, journalAmount, markTransaction, moveRefusal, ordered, parseHeader, parsePosting, parseInput, plan, readAmount, readPrint, readTransaction, readable, remark, summarize, template, textOf, toMinor, visibleRows } from '../assets/plugins/reconcile-data.js';
@@ -955,6 +955,16 @@ const TREE_MONTHS = [
     spent.points.map((point) => point.description).join());
   check('and keeps only the largest when asked', transactionsOf(register, 2).points.length === 2 && transactionsOf(register, 2).dropped === 1, '');
   check('a posting\'s category is the second part of its account', categoryOf('Expenses:Food:Coffee') === 'Food' && categoryOf('expenses') === 'expenses', '');
+  const crowd = Array.from({ length: 1500 }, (_, at) => ({ x: at % 5, r: 2 + (at % 3) }));
+  const began = performance.now();
+  const heap = beeswarm(crowd);
+  // Trying every place against every dot took minutes here, which froze the window.
+  check('a thousand transactions on a few days settle in a moment', performance.now() - began < 3000 && heap.every(Number.isFinite), `${Math.round(performance.now() - began)} ms`);
+  const week = { periods: ['a', 'b', 'c', 'd', 'e'] };
+  const gather = (extra) => gathered({ ...week, ...extra }, 3).gather([1, 2, 3, 4, 5]).join();
+  check('periods past what fits are gathered: summed, or the last of a running total, or the average share',
+    gathered(week, 3).periods.join() === 'a to b,c to d,e' && gather({}) === '3,7,5' && gather({ running: true }) === '2,4,5'
+    && gather({ unit: { suffix: '%' } }) === '1.5,3.5,5' && gathered(week, 5).periods === week.periods, gather({}));
   const ys = beeswarm([{ x: 0, r: 10 }, { x: 0, r: 5 }, { x: 0, r: 5 }, { x: 100, r: 5 }]);
   check('a beeswarm puts the largest on the line and the rest beside it without touching',
     ys[0] === 0 && Math.abs(Math.abs(ys[1]) - 16) < 1e-9 && ys[1] === -ys[2] && ys[3] === 0, JSON.stringify(ys));

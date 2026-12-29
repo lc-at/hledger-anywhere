@@ -11,7 +11,7 @@
  * Tab to a mark for its numbers, click or Enter to chart that account over time.
  */
 
-import { amountOf, axisControls, BUDGET, fit, frame, groupsOf, HEATMAP, interactive, nestTree, nothing, tick, valueScale, withDomain } from './chart-d3.js';
+import { amountOf, axisControls, BUDGET, DOTS, fit, frame, gathered, groupsOf, HEATMAP, interactive, nestTree, nothing, plotArea, tick, valueScale, withDomain } from './chart-d3.js';
 import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, sideOf, split } from './chart-data.js';
 import { escape, mix } from './window-kit.js';
 
@@ -177,16 +177,26 @@ export function beeswarm(items, padding = 1) {
   const ys = new Array(items.length);
   for (const index of order) {
     const item = items[index];
-    const near = placed.filter((other) => Math.abs(other.x - item.x) < other.r + item.r + padding);
-    const reach = (other) => other.r + item.r + padding;
-    const candidates = [0];
-    for (const other of near) {
+    // What each dot near enough to touch keeps this one out of, lowest first. Merged as they are
+    // met, the stretch that covers the line says how far above or below it the first room is:
+    // trying every edge against every dot takes minutes once a day holds a thousand of them.
+    const taken = [];
+    for (const other of placed) {
+      const reach = other.r + item.r + padding;
       const dx = other.x - item.x;
-      const dy = Math.sqrt(Math.max(0, reach(other) ** 2 - dx * dx));
-      candidates.push(other.y + dy, other.y - dy);
+      if (Math.abs(dx) >= reach) continue;
+      const dy = Math.sqrt(reach ** 2 - dx * dx);
+      taken.push([other.y - dy, other.y + dy]);
     }
-    candidates.sort((left, right) => Math.abs(left) - Math.abs(right));
-    const y = candidates.find((candidate) => near.every((other) => (other.x - item.x) ** 2 + (other.y - candidate) ** 2 >= reach(other) ** 2 - 1e-6));
+    taken.sort((left, right) => left[0] - right[0]);
+    let y = 0;
+    let [low, high] = [-Infinity, -Infinity];
+    for (const [from, to] of taken) {
+      if (from < high - 1e-6) { high = Math.max(high, to); continue; }
+      if (high > 1e-6) break;
+      [low, high] = [from, to];
+    }
+    if (low < -1e-6 && high > 1e-6) y = high <= -low ? high : low;
     ys[index] = y;
     placed.push({ x: item.x, y, r: item.r });
   }
@@ -321,19 +331,19 @@ export function ranks(series, periods) {
 
 /** Accounts down, periods across, a square each, darker for more. */
 function drawHeatmap(svg, model, colors, hooks) {
-  const rows = model.series;
-  const left = Math.min(260, 16 + Math.max(...rows.map((row) => row.label.length), 4) * 6.4);
   const { top, row: natural, foot } = HEATMAP;
   const { d3, width, height, root } = frame(svg);
-  if (rows.length === 0 || !model.periods.length) { nothing(root, colors); return {}; }
+  const left = Math.min(260, width * 0.4, 16 + Math.max(...model.series.map((row) => row.label.length), 4) * 6.4);
+  const { each, periods, gather } = gathered(model, Math.floor((width - left - 12) / 4));
+  const rows = model.series.map((row) => ({ ...row, values: gather(row.values) }));
+  if (rows.length === 0 || !periods.length) { nothing(root, colors); return {}; }
   // The frame's height is the grid's to fill: rows keep their natural pitch while the frame
   // is tall enough for them and compress into it when it is not — a dragged edge — rather
   // than paint past the box over the sections under the chart.
   const cellHeight = Math.min(natural, (height - top - foot) / rows.length);
-  const count = model.periods.length;
-  const cellWidth = Math.max(4, (width - left - 12) / count);
+  const cellWidth = (width - left - 12) / periods.length;
   const unit = model.unit;
-  const largest = Math.max(...rows.flatMap((row) => row.values.map(Math.abs)), 0);
+  const largest = Math.max(0, d3.max(rows, (row) => d3.max(row.values, Math.abs)));
   const empty = mix(colors.background, colors.dim, 12);
   const colour = (value) => {
     if (!value) return empty;
@@ -345,10 +355,10 @@ function drawHeatmap(svg, model, colors, hooks) {
   // Period labels across the top, thinned to what fits.
   const widest = Math.max(...model.periods.map((period) => period.length)) * 6.6 + 10;
   const every = Math.max(1, Math.ceil(widest / cellWidth));
-  model.periods.forEach((period, at) => {
-    if (at % every) return;
+  periods.forEach((_, at) => {
+    if (at % every || (at > 0 && left + at * cellWidth + widest - 10 > width)) return;
     root.append('text').attr('x', left + at * cellWidth).attr('y', top - 10)
-      .attr('fill', colors.dim).attr('font-size', 11).text(period);
+      .attr('fill', colors.dim).attr('font-size', 11).text(model.periods[at * each]);
   });
   rows.forEach((row, index) => {
     root.append('text').attr('x', left - 8).attr('y', top + index * cellHeight + cellHeight / 2).attr('dy', '0.32em')
@@ -356,7 +366,7 @@ function drawHeatmap(svg, model, colors, hooks) {
       .text(fit(row.label, left - 12));
   });
 
-  const cells = rows.flatMap((row, index) => model.periods.map((period, at) => ({ row, index, at, period, value: row.values[at] || 0 })));
+  const cells = rows.flatMap((row, index) => periods.map((period, at) => ({ row, index, at, period, value: row.values[at] || 0 })));
   const squares = root.append('g').selectAll('rect').data(cells).join('rect')
     .attr('x', (cell) => left + cell.at * cellWidth + 1)
     .attr('y', (cell) => top + cell.index * cellHeight + 1)
@@ -372,7 +382,7 @@ function drawHeatmap(svg, model, colors, hooks) {
   });
   root.append('text').attr('x', left).attr('y', top + rows.length * cellHeight + 18)
     .attr('fill', colors.dim).attr('font-size', 11)
-    .text(`darker for more; the darkest is ${amountOf(largest, unit)}${model.log ? ', on a log scale' : ''}`);
+    .text(fit(`${each > 1 ? `a square is ${each} periods; ` : ''}darker for more; the darkest is ${amountOf(largest, unit)}${model.log ? ', on a log scale' : ''}`, width - left - 4));
   return {};
 }
 
@@ -493,7 +503,7 @@ function periodAxis(root, x, periods, y, colors) {
   const widest = Math.max(...periods.map((period) => period.length)) * 6.6 + 10;
   const every = Math.max(1, Math.ceil(widest / Math.max(1, x.step())));
   periods.forEach((period, at) => {
-    if (at % every) return;
+    if (at % every || (at > 0 && x(at) + x.bandwidth() / 2 + period.length * 3.3 > x.range()[1] + 14)) return;
     root.append('text').attr('x', x(at) + x.bandwidth() / 2).attr('y', y).attr('text-anchor', 'middle')
       .attr('fill', colors.dim).attr('font-size', 11).text(period);
   });
@@ -515,8 +525,14 @@ function valueAxis(root, scale, ticks, left, right, unit, colors) {
  * Income above the line, spending below it, a column each per period, and the net as a line
  * with a dot per period: green-side when kept, the other side when overspent.
  */
-function drawCashflow(svg, data, colors, hooks, state) {
+function drawCashflow(svg, given, colors, hooks, state) {
   const { d3, width, height, root } = frame(svg);
+  const { each, periods, gather } = gathered({ periods: given.periods, running: given.cumulative }, Math.floor((width - 60) / 5));
+  const part = (entry) => ({ ...entry, values: gather(entry.values) });
+  const data = {
+    ...given, periods, income: given.income.map(part), spending: given.spending.map(part),
+    in: gather(given.in), out: gather(given.out), net: gather(given.net),
+  };
   if (!data.periods.length || (!data.income.length && !data.spending.length)) {
     nothing(root, colors, 'No income or expense accounts in this report.');
     return {};
@@ -548,7 +564,8 @@ function drawCashflow(svg, data, colors, hooks, state) {
       down += value;
     });
   });
-  const rects = root.append('g').selectAll('rect').data(bands).join('rect')
+  const plot = plotArea(root, { left: margin.left, right: width - margin.right, top: margin.top, bottom: height - margin.bottom, slack: DOTS });
+  const rects = plot.append('g').selectAll('rect').data(bands).join('rect')
     .attr('x', (band) => x(band.at)).attr('width', x.bandwidth())
     .attr('y', (band) => y(Math.max(band.from, band.to))).attr('height', (band) => Math.max(0.5, Math.abs(y(band.from) - y(band.to))))
     .attr('fill', (band) => band.colour).attr('stroke', colors.background).attr('stroke-width', 0.5);
@@ -566,9 +583,9 @@ function drawCashflow(svg, data, colors, hooks, state) {
   });
 
   const middle = (at) => x(at) + x.bandwidth() / 2;
-  root.append('path').attr('d', d3.line().curve(d3.curveMonotoneX)(data.net.map((value, at) => [middle(at), y(value)])))
+  plot.append('path').attr('d', d3.line().curve(d3.curveMonotoneX)(data.net.map((value, at) => [middle(at), y(value)])))
     .attr('fill', 'none').attr('stroke', colors.foreground).attr('stroke-width', 2).style('pointer-events', 'none');
-  const dots = root.append('g').selectAll('circle').data(data.net.map((value, at) => ({ value, at }))).join('circle')
+  const dots = plot.append('g').selectAll('circle').data(data.net.map((value, at) => ({ value, at }))).join('circle')
     .attr('cx', (dot) => middle(dot.at)).attr('cy', (dot) => y(dot.value)).attr('r', 4)
     .attr('fill', (dot) => (dot.value >= 0 ? colors.foreground : colors.background))
     .attr('stroke', colors.foreground).attr('stroke-width', 2);
@@ -586,9 +603,9 @@ function drawCashflow(svg, data, colors, hooks, state) {
     account: () => null,
     label: (dot) => `${data.periods[dot.at]}, net ${amountOf(dot.value, unit)}`,
   });
-  periodAxis(root, x, data.periods, height - margin.bottom + 18, colors);
+  periodAxis(root, x, given.periods.filter((_, at) => at % each === 0), height - margin.bottom + 18, colors);
   root.append('text').attr('x', margin.left + 4).attr('y', margin.top + 10).attr('fill', colors.dim).attr('font-size', 11).text('in ↑');
-  root.append('text').attr('x', margin.left + 4).attr('y', height - margin.bottom - 6).attr('fill', colors.dim).attr('font-size', 11).text('out ↓ · line: net');
+  root.append('text').attr('x', margin.left + 4).attr('y', height - margin.bottom - 6).attr('fill', colors.dim).attr('font-size', 11).text(`out ↓ · line: net${each > 1 ? ` · a column is ${each} periods` : ''}`);
   return axisControls(root, 'cashflow', { gutter: margin.left, width, height, scales: { y }, state });
 }
 
@@ -621,14 +638,15 @@ function drawBudget(svg, data, colors, hooks, state) {
       .attr('fill', colors.dim).attr('font-size', 11).text(tick(value, unit));
   }
   const track = mix(colors.background, colors.dim, 28);
-  const rows = root.append('g').selectAll('g').data(data.rows).join('g')
-    .attr('transform', (_, index) => `translate(0,${top + index * rowHeight})`);
-  rows.append('rect').attr('x', left).attr('y', 6).attr('height', rowHeight - 12)
+  const plot = plotArea(root, { left, right: width - right, top, bottom: top + data.rows.length * rowHeight });
+  const [marks, rows] = [plot, root].map((layer) => layer.append('g').selectAll('g').data(data.rows).join('g')
+    .attr('transform', (_, index) => `translate(0,${top + index * rowHeight})`));
+  marks.append('rect').attr('x', left).attr('y', 6).attr('height', rowHeight - 12)
     .attr('width', (row) => Math.max(1, x(row.budget) - left)).attr('fill', track).attr('rx', 2);
-  const bars = rows.append('rect').attr('x', left).attr('y', 11).attr('height', rowHeight - 22)
+  const bars = marks.append('rect').attr('x', left).attr('y', 11).attr('height', rowHeight - 22)
     .attr('width', (row) => Math.max(1, x(Math.max(0, row.actual)) - left)).attr('rx', 2)
     .attr('fill', (row) => (row.used > 1 ? colors.foreground : colors.accent));
-  rows.append('line').attr('x1', (row) => x(row.budget)).attr('x2', (row) => x(row.budget)).attr('y1', 3).attr('y2', rowHeight - 3)
+  marks.append('line').attr('x1', (row) => x(row.budget)).attr('x2', (row) => x(row.budget)).attr('y1', 3).attr('y2', rowHeight - 3)
     .attr('stroke', colors.foreground).attr('stroke-width', 2);
   rows.append('text').attr('x', left - 8).attr('y', rowHeight / 2).attr('dy', '0.32em').attr('text-anchor', 'end')
     .attr('fill', colors.foreground).attr('font-size', 11).text((row) => fit(row.label, left - 12));
@@ -663,10 +681,14 @@ function drawSwarm(svg, data, colors, hooks, state) {
   if (!data.points.length) { nothing(root, colors, 'No transactions to draw.'); return {}; }
   const unit = data.unit;
   const margin = { top: 12, right: 16, bottom: 28, left: 16 };
-  const dates = data.points.map((point) => new Date(`${point.date}T00:00:00`));
-  const fitted = d3.scaleTime().domain(d3.extent(dates)).range([margin.left + 8, width - margin.right - 8]);
-  if (dates[0].getTime() === dates[dates.length - 1].getTime()) fitted.domain([d3.timeDay.offset(dates[0], -1), d3.timeDay.offset(dates[0], 1)]);
+  const dateOf = (point) => new Date(`${point.date}T00:00:00`);
+  const span = d3.extent(data.points, dateOf);
+  const fitted = d3.scaleTime().domain(span).range([margin.left + 8, width - margin.right - 8]);
+  if (+span[0] === +span[1]) fitted.domain([d3.timeDay.offset(span[0], -1), d3.timeDay.offset(span[0], 1)]);
   const x = withDomain(fitted, state.xDomain);
+  // Only the days in view take part: one out of view would still push its neighbours aside.
+  const points = data.points.filter((point) => dateOf(point) >= x.domain()[0] && dateOf(point) <= x.domain()[1]);
+  const dates = points.map(dateOf);
   const largest = Math.max(...data.points.map((point) => point.value));
   const room = height - margin.top - margin.bottom;
   // The largest dot is a share of the room; a swarm that would not fit is drawn smaller.
@@ -674,11 +696,16 @@ function drawSwarm(svg, data, colors, hooks, state) {
   let ys = [];
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const r = d3.scaleSqrt().domain([0, largest]).range([0, rMax]);
-    const items = data.points.map((point, index) => ({ x: x(dates[index]), r: Math.max(1.5, r(point.value)) }));
+    const items = points.map((point, index) => ({ x: x(dates[index]), r: Math.max(1.5, r(point.value)) }));
     ys = beeswarm(items, 0.6);
-    const reach = Math.max(...ys.map((y, index) => Math.abs(y) + items[index].r));
+    const reach = Math.max(0, ...ys.map((y, index) => Math.abs(y) + items[index].r));
     if (reach <= room / 2) break;
-    rMax *= Math.max(0.5, Math.sqrt((room / 2) / reach));
+    // More on one day than the room holds even at their smallest: they overlap, in the room.
+    if (attempt === 5 || rMax <= 1.5) {
+      ys = ys.map((y) => y * (room / 2 - rMax) / reach);
+      break;
+    }
+    rMax *= Math.max(0.2, Math.sqrt((room / 2) / reach));
   }
   const r = d3.scaleSqrt().domain([0, largest]).range([0, rMax]);
   const categories = [...new Set([...data.points].sort((left, right) => right.value - left.value).map((point) => categoryOf(point.account)))];
@@ -691,7 +718,7 @@ function drawSwarm(svg, data, colors, hooks, state) {
     root.append('text').attr('x', x(date)).attr('y', height - margin.bottom + 18).attr('text-anchor', 'middle')
       .attr('fill', colors.dim).attr('font-size', 11).text(x.tickFormat()(date));
   }
-  const dots = root.append('g').selectAll('circle').data(data.points).join('circle')
+  const dots = root.append('g').selectAll('circle').data(points).join('circle')
     .attr('cx', (_, index) => x(dates[index])).attr('cy', (_, index) => centre + ys[index])
     .attr('r', (point) => Math.max(1.5, r(point.value)))
     .attr('fill', colourOf).attr('fill-opacity', 0.85).attr('stroke', colors.background).attr('stroke-width', 0.6);

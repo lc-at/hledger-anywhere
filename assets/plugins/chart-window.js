@@ -30,7 +30,7 @@
 
 import { chosen, chosenSeries, counted, format, leftOut, palette, percent, periodTotal, seriesTotal, shape, trimmed } from './chart-data.js';
 import { connection, escape, keyRow, look, oneStop } from './window-kit.js';
-import { axesFor, axisOf, foldFlows, frameHeight, frameWidth, headlineFor, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
+import { axesFor, axisOf, foldFlows, frameHeight, frameWidth, headlineFor, inPlot, isCustom, multiples, onEdge, render, tableFor } from './chart-d3.js';
 import { MORE, SHAPED, renderMore, viewMore } from './chart-more.js';
 import { player, timeline } from './chart-play.js';
 import { ANIMATED, drill, parse } from './chart-args.js';
@@ -81,7 +81,7 @@ export function headline(report, type) {
  * columns get one series per account. Every entry carries its colour and its share, and
  * `log` says whether the value axis is logarithmic, so the renderer only has to draw.
  */
-export function modelFor({ report, colors, title, kind, options = {} }) {
+export function modelFor({ report, colors, title, kind, options = {}, command = '' }) {
   const type = typeFor(report, kind);
   const shaped = shape(report, options);
   const unit = shaped.unit;
@@ -132,6 +132,7 @@ export function modelFor({ report, colors, title, kind, options = {} }) {
     drillable: true,
     periods: report.periods,
     fill: type === 'line' && series.length === 1,
+    running: Boolean(options.cumulative) || /(^|\s)(-H|--historical|--cumulative)(\s|$)/.test(command),
     before: report.before,
     series: [
       ...series.map((entry, index) => ({
@@ -476,9 +477,12 @@ export function mount(root = document) {
   });
   let tip = tooltip(holder);
   let view = { hidden: new Set() };
-  // What `contain` grew the frame to for the picture it measured: none until one has been,
+  // What `outgrown` grew the frame to for the picture it measured: none until one has been,
   // and none again for a new picture, which has not been measured yet.
   let grown = null;
+  // What `draw` made of the state. A redraw reuses it: its table adds up every account in
+  // every period, which is too much to do again for each step of a drag.
+  let current = null;
   let controls = {};
   let busy = false;
   // How many times the journal has changed under this window, and as of which the chart shown
@@ -604,7 +608,13 @@ export function mount(root = document) {
     else delete holder.dataset.held;
   }
 
-  function paint(shown = viewOf(state)) {
+  function paint(shown = current) {
+    paintOnce(shown);
+    // A player sizes its frame for every step it will show, so it is not grown to one of them.
+    if (shown.draw !== 'animate' && outgrown()) paintOnce(shown);
+  }
+
+  function paintOnce(shown) {
     sizeFrame(shown);
     try {
       if (shown.draw === 'animate') {
@@ -617,7 +627,6 @@ export function mount(root = document) {
       controls = {};
       show(warn, error && error.message ? error.message : String(error));
     }
-    contain();
   }
 
   /**
@@ -625,25 +634,25 @@ export function mount(root = document) {
    *
    * The svg paints outside its box rather than clipping, so a picture taller than the frame
    * would stand on the sections under it — `#also`, the table, the keys. A picture taller
-   * than the frame therefore grows the frame to the picture, and the next draw sizes it from
-   * that grown height. A height the edge was dragged to is never grown — that height is the
-   * person's own, and the chart fits itself into it, which is what the window check measures
-   * for every kind, dragged and not.
+   * than the frame therefore grows the frame to the picture, and is drawn once more in it: once,
+   * because a picture that takes a share of the room it gets would outgrow every frame. A
+   * height the edge was dragged to is never grown — that height is the person's own, and the
+   * chart fits itself into it, which is what the window check measures for every kind, dragged
+   * and not.
    */
-  function contain() {
-    if (view.dragged != null) return;
+  function outgrown() {
+    if (view.dragged != null) return false;
     const box = holder.getBoundingClientRect();
     let bottom = box.top;
     for (const node of svg.querySelectorAll('*')) {
+      if (inPlot(node)) continue;
       const painted = node.getBoundingClientRect();
       if ((painted.width || painted.height) && painted.bottom > bottom) bottom = painted.bottom;
     }
     const height = Math.ceil(bottom - box.top);
-    if (height <= box.height) return;
+    if (height <= box.height) return false;
     grown = height;
-    // Drawn at the grown height every chart fits the frame it is given — each lays its
-    // picture out inside the box it has — so this measure cannot ask for more a second time.
-    paint();
+    return true;
   }
 
   // An animation: the player owns the clock, and each frame is drawn by the still renderer.
@@ -691,7 +700,7 @@ export function mount(root = document) {
       playing.stop();
       playing = null;
     }
-    const shown = viewOf(state);
+    const shown = current = viewOf(state);
     playerBox.hidden = shown.draw !== 'animate';
     heading.textContent = state.title;
     document.title = `hledger: ${state.title}`;
@@ -737,7 +746,7 @@ export function mount(root = document) {
   function savePicture(format) {
     // The picture says what the page around it said: the subtitle, and the legend for
     // what is still shown.
-    const shown = viewOf(state);
+    const shown = current;
     const items = (shown.items || []).filter((item) => !view.hidden.has(item.label));
     save(svg, state.colors, state.title, format, { subtitle: sub.textContent || shown.sub, items })
       .catch((error) => show(warn, error && error.message ? error.message : String(error)));

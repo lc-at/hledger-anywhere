@@ -132,6 +132,8 @@ const CASES = {
   histogram: { line: 'histogram', csv: REGISTER_CSV },
   pack: { line: 'pack expenses', csv: TREE_CSV },
   playpack: { line: '--animate pack expenses', csv: TREE_MONTHS_CSV },
+  longheat: { line: 'heatmap -D expenses', csv: dailyCsv(1500) },
+  longcolumns: { line: 'bar -D expenses', csv: dailyCsv(1500) },
 };
 
 function windowFor(name, theme, { library = true } = {}) {
@@ -744,6 +746,7 @@ async function everyChartDraws(tab) {
     race: 'rect[role=button]', playtree: 'rect[role=button]', playburst: 'path[role=button]', playflows: 'rect[role=button]',
     playpie: 'path[role=button]', cashflow: 'rect[role=button]', budget: 'rect[role=button]', swarm: 'circle[role=button]',
     histogram: 'rect[role=img]', pack: 'circle[role=button]', playpack: 'circle[role=button]',
+    longheat: 'rect[role=button]', longcolumns: 'rect[role=button]',
   };
   for (const theme of ['light', 'dark']) {
     for (const name of Object.keys(CASES)) {
@@ -956,6 +959,60 @@ async function zooming(tab) {
   await tab.click(x, y, 2);
   await sleep(400);
   check('a double-click resets it too', (await labels()) === first, await labels());
+}
+
+/**
+ * Every chart with an axis, scaled in as far as a drag goes. The marks run past the plot then,
+ * and the frame once grew to hold them, which drew them longer still, until the page stopped
+ * answering: so the frame has to stay as it was, and the marks stay behind the plot's edge.
+ */
+async function scaledIn(tab) {
+  // More days than the window has room for: they share columns rather than run off its side.
+  for (const name of ['longheat', 'longcolumns']) {
+    await tab.show(name);
+    const long = JSON.parse(await tab.eval(`JSON.stringify((() => {
+      const box = document.querySelector('.frame').getBoundingClientRect();
+      const nodes = [...document.querySelectorAll('#chart *')].map((node) => node.getBoundingClientRect());
+      return { marks: nodes.length, past: Math.round(Math.max(...nodes.map((b) => b.right)) - box.right), note: document.getElementById('chart').textContent.match(/is \\d+ periods/) };
+    })())`));
+    check(`${name}: four years of days are drawn inside the frame, and it says how they were gathered`,
+      long.past <= 1 && long.marks < 1500 && long.note, JSON.stringify(long));
+  }
+  const frame = () => tab.eval("document.querySelector('.frame').getBoundingClientRect().height");
+  for (const [name, axes] of [['line', 'xy'], ['stacked', 'xy'], ['stream', 'xy'], ['bar', 'x'], ['columns', 'y'],
+    ['longcolumns', 'y'], ['waterfall', 'y'], ['cashflow', 'y'], ['budget', 'x'], ['swarm', 'x']]) {
+    for (const axis of axes) {
+      await tab.show(name);
+      const before = await frame();
+      const [x, y] = await tab.eval(`(() => {
+        const strip = document.querySelector('[data-axis=${axis}]');
+        strip.scrollIntoView({ block: 'center' });
+        const b = strip.getBoundingClientRect();
+        return [b.left + b.width / 2, b.top + b.height / 2];
+      })()`);
+      const to = axis === 'x' ? [x - 300, y] : [x, y - 200];
+      await tab.mouse('mouseMoved', x, y);
+      await tab.mouse('mousePressed', x, y, { button: 'left', clickCount: 1 });
+      await tab.mouse('mouseMoved', (x + to[0]) / 2, (y + to[1]) / 2, { button: 'left' });
+      await tab.mouse('mouseMoved', to[0], to[1], { button: 'left' });
+      await sleep(60);
+      await tab.mouse('mouseReleased', to[0], to[1], { button: 'left', clickCount: 1 });
+      await sleep(60);
+      const after = JSON.parse(await tab.eval(`JSON.stringify((() => {
+        const box = document.querySelector('.frame').getBoundingClientRect();
+        // A mark's box is measured as if nothing cut it, so only the uncut ones are.
+        const loose = [...document.querySelectorAll('#chart > *, #chart > * *')].filter((node) => {
+          if (node.closest('.plot, clipPath')) return false;
+          const b = node.getBoundingClientRect();
+          return (b.width || b.height) && (b.bottom > box.bottom + 1 || b.right > box.right + 1 || b.left < box.left - 1);
+        });
+        return { height: box.height, warn: document.getElementById('warn').textContent, loose: loose.map((node) => node.outerHTML.slice(0, 80)) };
+      })())`));
+      check(`${name}: scaling the ${axis} axis in leaves the frame as it was, and nothing paints past it`,
+        after.height === before && after.warn === '' && after.loose.length === 0 && tab.errors.length === 0,
+        `${before} -> ${JSON.stringify(after)} ${tab.errors.join(' | ')}`);
+    }
+  }
 }
 
 /**
@@ -2042,7 +2099,7 @@ async function reconcileDateEditing(tab) {
     return JSON.stringify({ text: cell.textContent, cls: cell.className });
   })()`);
   check('a typed balance against an unknown running balance shows no difference',
-    JSON.parse(unknown).text === '' && JSON.parse(unknown).cls === 'n delta ', unknown);
+    JSON.parse(unknown).text === '' && JSON.parse(unknown).cls === 'n delta line ', unknown);
 
   // Focus follows the line, not the position it used to be at. The first line is moved to a
   // day after every other one, so it really does leave where it was sitting: an index would
@@ -3211,6 +3268,7 @@ try {
     await theLineChart(tab);
     await zooming(tab);
     await edgesAndAxes(tab);
+    await scaledIn(tab);
     await byKeyboard(tab);
     await saving(tab, downloads);
     await relatedCharts(tab);
@@ -3221,6 +3279,10 @@ try {
     await whenThingsGoWrong(tab);
     await whenTheJournalChanges(tab);
     await theEditor(tab);
+  }
+  if (ONLY === 'axes') {
+    await scaledIn(tab);
+    throw Object.assign(new Error('only the axes were asked for'), { quiet: true });
   }
   if (!ONLY || ONLY === 'look') await theLook(tab, downloads);
   if (ONLY === 'look') throw Object.assign(new Error('only the look was asked for'), { quiet: true });

@@ -670,6 +670,50 @@ export function axisControls(root, kind, { gutter = 0, width, height, scales = {
   return controls;
 }
 
+/**
+ * The group a chart's marks go in where its axis can be scaled: scaling in puts marks past the
+ * plot, over the labels and the page, and they are cut off at its edge instead. `slack` is
+ * how far past the edge they may reach: `DOTS` leaves a dot on the highest value whole. `inPlot` is how the frame's own measure tells these marks
+ * from the rest, since a box is measured as if nothing cut it.
+ */
+export const DOTS = 6;
+export function plotArea(root, { left, right, top, bottom, slack = 1 }) {
+  const id = `clip-${Math.random().toString(36).slice(2, 8)}`;
+  root.append('clipPath').attr('id', id).append('rect')
+    .attr('x', left - slack).attr('y', top - slack)
+    .attr('width', Math.max(0, right - left + 2 * slack)).attr('height', Math.max(0, bottom - top + 2 * slack));
+  return root.append('g').attr('class', 'plot').attr('clip-path', `url(#${id})`);
+}
+export const inPlot = (node) => node.closest('.plot, clipPath') !== null;
+
+/** A value kept between two others, whichever way round they are given. */
+const within = (value, one, other) => Math.max(Math.min(one, other), Math.min(Math.max(one, other), value));
+
+/**
+ * A model's periods gathered into at most `most`, neighbours together: five years of days are
+ * more columns than a window has pixels for, and more shapes than it can redraw as an axis is
+ * dragged. `gather` does the same to a list of values, one a period: several are their sum; of
+ * a running total, where they end; and of shares, which do not add up, the average.
+ */
+export function gathered({ periods, running = false, unit = null }, most) {
+  const each = Math.max(1, Math.ceil(periods.length / Math.max(1, most)));
+  if (each === 1) return { each, periods, gather: (values) => values };
+  const starts = periods.map((_, at) => at).filter((at) => at % each === 0);
+  return {
+    each,
+    periods: starts.map((start) => {
+      const last = Math.min(start + each, periods.length) - 1;
+      return last === start ? periods[start] : `${periods[start]} to ${periods[last]}`;
+    }),
+    gather: (values) => starts.map((start) => {
+      const held = values.slice(start, start + each).map((value) => value || 0);
+      if (running) return held[held.length - 1];
+      const sum = held.reduce((total, value) => total + value, 0);
+      return unit && unit.suffix === '%' ? sum / held.length : sum;
+    }),
+  };
+}
+
 /** A heatmap's grid: rows of `row` under `top`, `foot` for the note under them. */
 export const HEATMAP = { top: 28, row: 20, foot: 30 };
 
@@ -962,11 +1006,7 @@ function drawSeries(svg, model, colors, hooks, state) {
       .text(tick(value, unit));
   }
 
-  const clipId = `clip-${Math.random().toString(36).slice(2, 8)}`;
-  root.append('clipPath').attr('id', clipId).append('rect')
-    .attr('x', margin.left - 4).attr('y', 0)
-    .attr('width', width - margin.left - margin.right + 8).attr('height', height);
-  const plot = root.append('g').attr('clip-path', `url(#${clipId})`);
+  const plot = plotArea(root, { left: margin.left, right: width - margin.right, top: margin.top, bottom: height - margin.bottom, slack: DOTS });
   const axis = root.append('g');
   const cursor = root.append('g').attr('data-transient', '').style('pointer-events', 'none');
 
@@ -1062,6 +1102,7 @@ function drawSeries(svg, model, colors, hooks, state) {
       .attr('stroke', colors.foreground).attr('stroke-opacity', 0.35);
     const values = valuesAt(index);
     for (const entry of values) {
+      if (y(entry.top) < margin.top - 1 || y(entry.top) > height - margin.bottom + 1) continue;
       cursor.append('circle')
         .attr('cx', at).attr('cy', y(entry.top)).attr('r', 4.5)
         .attr('fill', entry.series.colour).attr('stroke', colors.background).attr('stroke-width', 1.5);
@@ -1075,7 +1116,7 @@ function drawSeries(svg, model, colors, hooks, state) {
     if (stacked || (visible.length > 1 && !model.series.some((series) => series.total))) {
       rows.push({ label: 'total', value: amountOf(values.reduce((sum, entry) => sum + entry.value, 0), unit) });
     }
-    const top = Math.min(...values.map((entry) => y(entry.top)));
+    const top = within(Math.min(...values.map((entry) => y(entry.top))), margin.top, height - margin.bottom);
     hooks.tip.show({ title: model.periods[index], rows }, at, pointer ?? top);
   }
 
@@ -1208,7 +1249,8 @@ function drawBar(svg, model, colors, hooks, state) {
       .attr('fill', colors.dim).attr('font-size', 11).text(tick(value, unit));
   }
 
-  const bars = root.append('g').selectAll('rect').data(rows).join('rect')
+  const plot = plotArea(root, { left, right: width - right, top: margin.top, bottom: height - margin.bottom });
+  const bars = plot.append('g').selectAll('rect').data(rows).join('rect')
     .attr('x', (row) => x(Math.min(0, row.value)))
     .attr('y', (row, index) => place(row, index))
     .attr('width', (row) => Math.max(1, Math.abs(x(row.value) - x(0))))
@@ -1239,7 +1281,7 @@ function drawBar(svg, model, colors, hooks, state) {
     .style('pointer-events', 'none')
     .text((row) => fit(row.label, left - 12));
   root.append('g').selectAll('text').data(labelled).join('text')
-    .attr('x', (row) => x(Math.max(0, row.value)) + 6).attr('y', (row) => place(row, rows.indexOf(row)) + y.bandwidth() / 2).attr('dy', '0.32em')
+    .attr('x', (row) => within(x(Math.max(0, row.value)), left, width - right) + 6).attr('y', (row) => place(row, rows.indexOf(row)) + y.bandwidth() / 2).attr('dy', '0.32em')
     .attr('fill', colors.dim).attr('font-size', 11)
     .style('pointer-events', 'none')
     .text((row) => amountOf(row.value, unit));
@@ -1255,9 +1297,13 @@ function drawBar(svg, model, colors, hooks, state) {
  * still means what it says: each column's height is its own amount. A legend entry hides an
  * account and the rest rescale, as on a line chart.
  */
-function drawColumns(svg, model, colors, hooks, state) {
+function drawColumns(svg, given, colors, hooks, state) {
   const { d3, width, height, root } = frame(svg);
-  const visible = model.series.filter((series) => !state.hidden.has(series.label));
+  const shown = given.series.filter((series) => !state.hidden.has(series.label));
+  const most = Math.floor((width - 60) / (2 * Math.max(1, shown.length) + 2));
+  const { each, periods, gather } = gathered(given, most);
+  const visible = shown.map((series) => ({ ...series, values: gather(series.values), ...(series.before ? { before: gather(series.before) } : {}) }));
+  const model = { ...given, periods, before: given.before && { ...given.before, periods: gathered(given.before, most).periods } };
   if (visible.length === 0) {
     nothing(root, colors, 'Every series is hidden. Click one in the legend.');
     return {};
@@ -1285,7 +1331,8 @@ function drawColumns(svg, model, colors, hooks, state) {
   model.periods.forEach((period, at) => {
     visible.forEach((series, key) => cells.push({ series, key, at, period, value: series.values[at] || 0, before: series.before ? series.before[at] : null }));
   });
-  const columns = root.append('g').selectAll('rect').data(cells).join('rect')
+  const plot = plotArea(root, { left: margin.left, right: width - margin.right, top: margin.top, bottom: height - margin.bottom });
+  const columns = plot.append('g').selectAll('rect').data(cells).join('rect')
     .attr('x', (cell) => x(cell.at) + inner(cell.key))
     .attr('y', (cell) => y(Math.max(0, cell.value)))
     .attr('width', Math.max(1, inner.bandwidth()))
@@ -1300,20 +1347,26 @@ function drawColumns(svg, model, colors, hooks, state) {
   });
 
   // Where each column stood the period before: a line across it, a little wider than it is.
-  root.append('g').selectAll('line').data(cells.filter((cell) => cell.before !== null)).join('line')
+  plot.append('g').selectAll('line').data(cells.filter((cell) => cell.before !== null)).join('line')
     .attr('class', 'before')
     .attr('x1', (cell) => x(cell.at) + inner(cell.key) - 1).attr('x2', (cell) => x(cell.at) + inner(cell.key) + inner.bandwidth() + 1)
     .attr('y1', (cell) => y(cell.before)).attr('y2', (cell) => y(cell.before))
     .attr('stroke', colors.foreground).attr('stroke-width', 2).attr('stroke-dasharray', '3 2')
     .style('pointer-events', 'none');
 
-  const widest = Math.max(...model.periods.map((period) => period.length)) * 6.6 + 12;
+  const names = given.periods.filter((_, at) => at % each === 0);
+  const widest = Math.max(...names.map((period) => period.length)) * 6.6 + 12;
   const every = Math.max(1, Math.ceil(widest / Math.max(1, x.step())));
-  model.periods.forEach((period, at) => {
-    if (at % every) return;
+  names.forEach((period, at) => {
+    const half = names[at].length * 3.3;
+    if (at % every || (at > 0 && x(at) + x.bandwidth() / 2 + half > width)) return;
     root.append('text').attr('x', x(at) + x.bandwidth() / 2).attr('y', height - margin.bottom + 18)
       .attr('text-anchor', 'middle').attr('fill', colors.dim).attr('font-size', 11).text(period);
   });
+  if (each > 1) {
+    root.append('text').attr('x', margin.left + 4).attr('y', margin.top + 10).attr('fill', colors.dim).attr('font-size', 11)
+      .style('pointer-events', 'none').text(`a column is ${each} periods`);
+  }
   return axisControls(root, 'columns', { gutter: margin.left, width, height, scales: { y }, state });
 }
 
@@ -1617,7 +1670,8 @@ function drawWaterfall(svg, data, colors, hooks, state) {
     ...bar,
     colour: bar.kind === 'income' ? colors.accent : bar.kind === 'net' ? colors.foreground : colours[expense++ % colours.length],
   }));
-  const rects = root.append('g').selectAll('rect').data(filled).join('rect')
+  const plot = plotArea(root, { left: margin.left, right: width - margin.right, top: margin.top, bottom: height - margin.bottom });
+  const rects = plot.append('g').selectAll('rect').data(filled).join('rect')
     .attr('x', (bar) => x(bar.label))
     .attr('y', (bar) => y(Math.max(bar.start, bar.end)))
     .attr('width', x.bandwidth())
@@ -1639,7 +1693,7 @@ function drawWaterfall(svg, data, colors, hooks, state) {
 
   filled.forEach((bar, index) => {
     root.append('text')
-      .attr('x', x(bar.label) + x.bandwidth() / 2).attr('y', y(Math.max(bar.start, bar.end)) - 5)
+      .attr('x', x(bar.label) + x.bandwidth() / 2).attr('y', within(y(Math.max(bar.start, bar.end)), margin.top, height - margin.bottom) - 5)
       .attr('text-anchor', 'middle').attr('fill', colors.foreground).attr('font-size', 11)
       // The full amount where it fits, the short one where it does not: -14.4M IDR.
       .style('pointer-events', 'none').text(amountOf(bar.value, data.unit).length * 6.2 < x.step() ? amountOf(bar.value, data.unit) : tick(bar.value, data.unit));
@@ -1650,7 +1704,7 @@ function drawWaterfall(svg, data, colors, hooks, state) {
     // A connector to the next bar, so the running total reads as one walk.
     const next = filled[index + 1];
     if (next && next.kind !== 'net') {
-      root.append('line')
+      plot.append('line')
         .attr('x1', x(bar.label) + x.bandwidth()).attr('x2', x(next.label))
         .attr('y1', y(bar.end)).attr('y2', y(bar.end))
         .attr('stroke', colors.dim).attr('stroke-dasharray', '2 3');

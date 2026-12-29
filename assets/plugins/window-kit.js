@@ -120,8 +120,8 @@ export function look(colors) {
   a.back, button.back { display:inline-block; font-size:13px; line-height:20px; color:var(--dim); text-decoration:none; background:none; border:none; padding:0; border-radius:4px; }
   a.back:hover, button.back:hover:not(:disabled) { color:var(--fg); background:none; }
   .sub { color:var(--dim); margin-top:3px; font-size:13px; }
-  .notice { font-size:13px; padding:8px 12px; border-radius:8px; background:var(--soft); border:1px solid var(--line); border-left:3px solid var(--accent); overflow-wrap:anywhere; }
-  .notice.bad { border-left-color:var(--bad); }
+  .notice { font-size:13px; padding:8px 12px; border-radius:8px; background:var(--soft); border:1px solid var(--line); overflow-wrap:anywhere; }
+  .notice.bad { border-color:var(--bad); }
   .toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:20; width:max-content; max-width:min(720px, calc(100vw - 32px));
     font-size:13px; padding:8px 14px; border-radius:10px; background:var(--raised); border:1px solid var(--edge);
     box-shadow:0 6px 24px rgba(0,0,0,.28); overflow-wrap:anywhere; }
