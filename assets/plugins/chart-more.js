@@ -11,7 +11,7 @@
  * Tab to a mark for its numbers, click or Enter to chart that account over time.
  */
 
-import { amountOf, axisControls, BUDGET, DOTS, fit, frame, gathered, groupsOf, HEATMAP, interactive, nestTree, nothing, plotArea, tick, valueScale, withDomain } from './chart-d3.js';
+import { amountOf, axisControls, BUDGET, DOTS, fit, frame, gathered, groupsOf, HEATMAP, interactive, nestTree, nothing, plotArea, tick, valueScale, widestOf, withDomain } from './chart-d3.js';
 import { counted, format, group, inOneCommodity, leftOutOf, palette, percent, seriesTotal, sideOf, split } from './chart-data.js';
 import { escape, mix } from './window-kit.js';
 
@@ -543,7 +543,7 @@ function drawCashflow(svg, given, colors, hooks, state) {
   const margin = { top: 14, right: 14, bottom: 30, left: 12 };
   const count = Math.max(2, Math.floor((height - margin.top - margin.bottom) / 46));
   const { scale: y, ticks } = valueScale(d3, false, low, high, [height - margin.bottom, margin.top], count, state.yDomain);
-  margin.left = 14 + Math.max(...ticks.map((value) => tick(value, unit).length)) * 6.6;
+  margin.left = 14 + widestOf(root, ticks.map((value) => tick(value, unit)));
   const x = d3.scaleBand().domain(d3.range(data.periods.length)).range([margin.left, width - margin.right]).paddingInner(0.25).paddingOuter(0.1);
   valueAxis(root, y, ticks, margin.left, width - margin.right, unit, colors);
 
@@ -625,7 +625,7 @@ function drawBudget(svg, data, colors, hooks, state) {
   // the box and standing on what is under it.
   const rowHeight = Math.min(natural, (height - pad) / data.rows.length);
   const unit = data.unit;
-  const left = Math.min(width * 0.35, 16 + Math.max(...data.rows.map((row) => row.label.length)) * 6.4);
+  const left = Math.min(width * 0.35, 16 + widestOf(root, data.rows.map((row) => row.label)));
   const right = 70;
   const largest = Math.max(...data.rows.map((row) => Math.max(row.actual, row.budget)));
   // The budget's axis runs along x, so it is the x keys that widen and narrow it.

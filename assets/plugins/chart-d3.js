@@ -690,6 +690,17 @@ export const inPlot = (node) => node.closest('.plot, clipPath') !== null;
 const within = (value, one, other) => Math.max(Math.min(one, other), Math.min(Math.max(one, other), value));
 
 /**
+ * How wide the widest of some labels is. Measured, since a font's `%` can be twice its
+ * digits; never under 6.6px a letter, so the plot does not shift as a label gains a narrow one.
+ */
+export function widestOf(root, texts) {
+  const probe = root.append('text').attr('font-size', 11);
+  const widths = texts.map((text) => Math.max(text.length * 6.6, probe.text(text).node().getComputedTextLength()));
+  probe.remove();
+  return Math.max(0, ...widths);
+}
+
+/**
  * A model's periods gathered into at most `most`, neighbours together: five years of days are
  * more columns than a window has pixels for, and more shapes than it can redraw as an axis is
  * dragged. `gather` does the same to a list of values, one a period: several are their sum; of
@@ -988,7 +999,7 @@ function drawSeries(svg, model, colors, hooks, state) {
   // top unlabelled, and the highest value floating above the last gridline.
   const tickCount = Math.max(2, Math.floor((height - margin.top - margin.bottom) / 46));
   const { scale: y, ticks: ticksY } = valueScale(d3, model.log, low, high, [height - margin.bottom, margin.top], tickCount, state.yDomain);
-  margin.left = stream ? 16 : 12 + Math.max(...ticksY.map((value) => tick(value, unit).length)) * 6.6;
+  margin.left = stream ? 16 : 12 + widestOf(root, ticksY.map((value) => tick(value, unit)));
   const x0 = withDomain(d3.scaleLinear()
     .domain(count > 1 ? [0, count - 1] : [-0.5, 0.5])
     .range([margin.left, width - margin.right]), state.xDomain);
@@ -1227,9 +1238,8 @@ function drawBar(svg, model, colors, hooks, state) {
   const rows = race ? model.rows.filter((row) => row.at < race.slots - 0.02) : model.rows;
   if (rows.length === 0) { nothing(root, colors); return {}; }
   const unit = model.unit;
-  const longest = Math.max(...rows.map((row) => row.label.length));
-  const left = Math.min(width * 0.4, 16 + longest * 6.4);
-  const right = 16 + Math.max(...rows.map((row) => amountOf(row.value, unit).length)) * 6.6;
+  const left = Math.min(width * 0.4, 16 + widestOf(root, rows.map((row) => row.label)));
+  const right = 16 + widestOf(root, rows.map((row) => amountOf(row.value, unit)));
   const margin = { top: 6, bottom: 26 };
   const values = rows.map((row) => row.value);
   // The value axis runs along x here, so it is the x keys that widen and narrow it.
@@ -1315,7 +1325,7 @@ function drawColumns(svg, given, colors, hooks, state) {
   const tickCount = Math.max(2, Math.floor((height - margin.top - margin.bottom) / 46));
   const { scale: y, ticks } = valueScale(d3, model.log, Math.min(0, ...values), Math.max(0, ...values),
     [height - margin.bottom, margin.top], tickCount, state.yDomain);
-  margin.left = 12 + Math.max(...ticks.map((value) => tick(value, unit).length)) * 6.6;
+  margin.left = 12 + widestOf(root, ticks.map((value) => tick(value, unit)));
   const x = d3.scaleBand().domain(model.periods.map((_, index) => index)).range([margin.left, width - margin.right]).paddingInner(0.2);
   const inner = d3.scaleBand().domain(visible.map((_, index) => index)).range([0, x.bandwidth()]).padding(0.08);
 
@@ -1652,7 +1662,7 @@ function drawWaterfall(svg, data, colors, hooks, state) {
   const y = withDomain(d3.scaleLinear().domain([Math.min(...values), Math.max(...values)]).nice(5)
     .range([height - margin.bottom, margin.top]), state.yDomain);
   const ticksY = y.ticks(5);
-  margin.left = 12 + Math.max(...ticksY.map((value) => tick(value, data.unit).length)) * 6.6;
+  margin.left = 12 + widestOf(root, ticksY.map((value) => tick(value, data.unit)));
   const x = d3.scaleBand().domain(steps.map((step) => step.label))
     .range([margin.left, width - margin.right]).padding(0.28);
   const colours = palette(colors, Math.max(steps.length - 2, 1));
